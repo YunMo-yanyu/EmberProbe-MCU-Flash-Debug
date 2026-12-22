@@ -1094,6 +1094,23 @@ async function worker() {
                 [20, 4]
             ]
         );
+        await worker.request("configure", ["packed", items]);
+        const numeric = Array.from({ length: 128 }, (_, i) => ({
+            name: i % 2 ? "visible" : "silent",
+            value: i,
+            t: i + 1,
+            valueText: String(i)
+        }));
+        numeric[40].value = Number(exact[1]);
+        numeric[40].valueText = exact[1];
+        await worker.request("append", ["packed", numeric, 128]);
+        const packed = await worker.request("viewport", ["packed", ["silent"], { min: 0, max: 130 }, 800]);
+        const packedPoints = decodeViewport(packed.series)[0].arr;
+        assert.deepStrictEqual(
+            packedPoints.map((p) => p.v),
+            numeric.filter((_, i) => i % 2 === 0).map((p) => p.value)
+        );
+        assert(Object.values(packedPoints[20]).includes(exact[1]));
         const oldAppend = worker.request("append", ["multi", [{ name: "silent", value: 5, t: 25 }], 25]);
         const clearing = worker.request("clear", ["multi"]);
         const newAppend = worker.request("append", ["multi", [{ name: "silent", value: 6, t: 30 }], 30]);

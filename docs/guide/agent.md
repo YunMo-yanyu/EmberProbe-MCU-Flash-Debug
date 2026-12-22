@@ -66,6 +66,8 @@ Agent 读取、采样和写入时，结果会报告目标固件是否与配置�
 
 连接多台 USB 调试器时，让 Agent 用 `probe_list` 列出设备，再用 `probe_select` 选择你指定的设备。选择会同步到工作区侧栏，并用于后续连接。切换前需要结束占用探针的调试或采样会话。已有多个调试会话时，可用 `debug_status` 查看会话，再用 `debug_select` 选择要操作的会话。
 
+使用 XR-DAP Lite 多槽固件时，先用 `probe_select` 选择 USB 探针，再用同一 `deviceId` 和 `xrdapAlias`（例如“底盘”）再次调用。需要支持 `radio route host --alias --mac --link` 的 XR-DAP Host。确认窗口会显示探针、别名、ID 和对端 MAC。收到成功结果后核对 `radio.serial` 和 `radio.target`，再按原流程核对芯片和批准 `flash_program`。取消、超时或身份不一致时停止，先前的工作区锁定可能仍然存在。别名标识探针上的配对记录，下游换板需重新核对芯片 UID。
+
 ### 清理旧版 Agent Skills
 
 升级后，如果检测到工作区中仍有 EmberProbe 安装的 Agent Skills，侧栏会显示清理提示卡片。点击「删除」，核对列出的文件和目录后确认。Agent 功能现通过 MCP 工具提供。

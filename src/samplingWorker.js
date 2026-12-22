@@ -1,6 +1,6 @@
 "use strict";
 const { parentPort, workerData, isMainThread } = require("worker_threads");
-const { performance } = require("perf_hooks");
+const { SYSTEM_CLOCK } = require("./samplingClock");
 const { createWorkerSession } = require("./backends/workerRegistry");
 const { backendError } = require("./backends/contract");
 const { serializeError } = require("./services/errorEnvelope");
@@ -133,7 +133,8 @@ function trimBacklog(queued, queuedBytes, gap, time) {
             } else nextGap = { generation: oldest.generation, gap: oldest.gap };
             continue;
         }
-        dropped++;
+        const count = oldest.polls ?? 1;
+        dropped += count;
         const chart = !isSidebarOnly(oldest);
         const sidebar = oldest.preserveSidebarFrames && oldest.consumers?.sidebarNames?.length > 0;
         if (!chart && !sidebar) continue;
@@ -141,12 +142,12 @@ function trimBacklog(queued, queuedBytes, gap, time) {
         const firstT = oldest.frames ? oldest.frames[0].t : oldest.t;
         if (nextGap?.generation === oldest.generation) {
             nextGap.gap.endT = Math.max(nextGap.gap.endT, oldest.t);
-            nextGap.gap.batches++;
+            nextGap.gap.batches += count;
             if (chart) delete nextGap.gap.chart;
         } else {
             nextGap = {
                 generation: oldest.generation,
-                gap: { startT: firstT, endT: oldest.t, batches: 1, ...(!chart && { chart: false }) }
+                gap: { startT: firstT, endT: oldest.t, batches: count, ...(!chart && { chart: false }) }
             };
         }
         if (sidebar) nextGap.gap.sidebar = true;
@@ -154,12 +155,63 @@ function trimBacklog(queued, queuedBytes, gap, time) {
     return { queuedBytes: nextBytes, gap: nextGap, dropped };
 }
 
+// Bound the backlog by work rather than USB poll frequency. Never span a plan change,
+// a gap or a write observation. Retain the oldest timestamp for age-based eviction.
+function queueEntry(queued, entry) {
+    const tail = queued.at(-1);
+    if (entry.frames && entry.consumers?.graphNames?.length && !entry.preserveSidebarFrames) {
+        if (
+            tail?.frames &&
+            !tail.preserveSidebarFrames &&
+            entry.queuedAt - tail.queuedAt <= 10 &&
+            tail.generation === entry.generation &&
+            tail.consumers?.graphNames === entry.consumers.graphNames &&
+            tail.consumers?.sidebarNames === entry.consumers.sidebarNames &&
+            tail.frames.length + entry.frames.length <= 64 &&
+            tail.bytes + entry.bytes <= CHUNK_BYTES / 4
+        ) {
+            for (const frame of entry.frames) tail.frames.push(frame);
+            tail.bytes += entry.bytes;
+            tail.t = entry.t;
+            tail.polls++;
+            return;
+        }
+        entry.frames = entry.frames.slice();
+        entry.polls = 1;
+    }
+    queued.push(entry);
+}
+
+function frameWindow(timers, flush) {
+    let frameTimer = null;
+    function cancelFrameTimer() {
+        if (frameTimer !== null) timers.cancel(frameTimer);
+        frameTimer = null;
+    }
+    return {
+        cancel: cancelFrameTimer,
+        send(entry, count, bytes, blocked) {
+            if (
+                !blocked &&
+                entry.frames &&
+                entry.consumers?.graphNames?.length &&
+                !entry.preserveSidebarFrames &&
+                count < CHUNK_BATCHES &&
+                bytes < CHUNK_BYTES
+            )
+                frameTimer ??= timers.schedule(flush, 10);
+            else flush();
+        }
+    };
+}
+
 function takeFlushBatch(queued, queuedBytes, gap) {
     const batch = [];
     if (gap) batch.push(gap);
     let nextBytes = queuedBytes;
     let bytes = 0;
-    while (queued.length && batch.length < CHUNK_BATCHES && (bytes < CHUNK_BYTES || !bytes)) {
+    let remaining = CHUNK_BATCHES - batch.length;
+    while (queued.length && remaining-- > 0 && (bytes < CHUNK_BYTES || !bytes)) {
         const entry = queued.shift();
         nextBytes -= entry.bytes;
         bytes += entry.bytes;
@@ -211,7 +263,8 @@ function run(
     port,
     options,
     makeSession = (config, handlers) => createWorkerSession(config, handlers),
-    now = () => performance.now()
+    now = SYSTEM_CLOCK.monotonicMs,
+    timers = SYSTEM_CLOCK
 ) {
     let generation = 0,
         targetInvalidations = 0,
@@ -260,11 +313,13 @@ function run(
             state: state()
         });
     let preserveSidebarFrames = false;
+    const windowed = frameWindow(timers, flush);
     function enqueue(entry) {
-        queued.push(entry);
+        queueEntry(queued, entry);
         queuedBytes += entry.bytes;
         enforceBudget();
-        flush();
+        // Amortize worker IPC without delaying gaps, drain or a full chunk.
+        windowed.send(entry, queued.length, queuedBytes, waiting || deliveryHold || draining || gap);
         updateHostHold();
     }
     function createSession(nextOptions) {
@@ -352,6 +407,7 @@ function run(
         );
     }
     function flush() {
+        windowed.cancel();
         if (waiting || deliveryHold || (!queued.length && !gap)) return;
         const flushed = takeFlushBatch(queued, queuedBytes, gap);
         queuedBytes = flushed.queuedBytes;
@@ -360,6 +416,7 @@ function run(
         port.postMessage({ event: "samples", batch: flushed.batch, state: state() });
     }
     function clearBacklog() {
+        windowed.cancel();
         queued = [];
         queuedBytes = 0;
         gap = null;

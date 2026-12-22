@@ -49,6 +49,8 @@ async function run() {
         "mcu-vscode.disableAgentAccess",
         "mcu-vscode.nearDapConfigure",
         "mcu-vscode.nearDapPair",
+        "mcu-vscode.xrdapPeers",
+        "mcu-vscode.xrdapTarget",
         "mcu-vscode.nearDapConfigureWifi"
     ]) {
         assert.ok(commands.has(command), `Expected command ${command}`);

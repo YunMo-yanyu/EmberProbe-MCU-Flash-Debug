@@ -131,6 +131,11 @@ class XrDapSamplingSession {
         this.server = null;
         this._writeSupported = false;
         this._reconnecting = false;
+        this._radioAttempts = [];
+        this._radioRecoveries = 0;
+        this._cancelRadioWait = null;
+        this._pendingRadio = null;
+        this._radioUid = "";
         this._pollFailureLocked = false;
         this._targetEpoch = 0;
         this._pauseReason = null;
@@ -189,7 +194,8 @@ class XrDapSamplingSession {
         this._delivery = delivery;
         this._plan = plan || null;
         this._compileSamplingPlan();
-        if (!this.stopped && this._handle && this.samplingEnabled) void this._reconfigureSampling();
+        if (!this.stopped && (this._handle || this._pendingRadio) && this.samplingEnabled)
+            void this._reconfigureSampling();
     }
 
     _compileSamplingPlan() {
@@ -200,9 +206,13 @@ class XrDapSamplingSession {
             graphItems: plan?.graphItems || [],
             sidebarItems: plan?.sidebarItems || [],
             ramSectionRanges: plan?.ramSectionRanges || [],
-            frequencyHz,
+            frequencyHz: this.options.xrdapRadioLimited
+                ? plan?.unlimited
+                    ? 100
+                    : Math.min(100, frequencyHz)
+                : frequencyHz,
             memoryAp: this.memoryAp,
-            unlimited: plan?.unlimited === true,
+            unlimited: plan?.unlimited === true && !this.options.xrdapRadioLimited,
             unlimitedPeriodUs: this.unlimitedPeriodUs,
             maxItems: this._maxReadItems,
             maxWidth: this._maxReadWidth
@@ -221,7 +231,8 @@ class XrDapSamplingSession {
         const next = !!enabled && !this.stopped && !this.connectionFailed;
         if (this.samplingEnabled === next) return this.samplingEnabled;
         this.samplingEnabled = next;
-        if (this._handle && !this.stopped) {
+        if (!next) this._cancelRadioWait?.();
+        if ((this._handle || (next && this._pendingRadio)) && !this.stopped) {
             void this._reconfigureSampling();
         }
         return this.samplingEnabled;
@@ -282,9 +293,12 @@ class XrDapSamplingSession {
             adapterSpeedKhz: Math.round(this.clockHz / 1000),
             baseAdapterSpeedKhz: Math.round(this.clockHz / 1000),
             adaptiveSpeed: null,
-            recoveringSampling: this.recoveringReads,
+            recoveringSampling: this.recoveringReads || this._reconnecting,
+            recoveringKey: this._reconnecting ? "live.xrdapReconnecting" : undefined,
+            samplingTimeoutRecoveries: this._radioRecoveries,
             xrdapFrameHz: this.samplingEnabled ? this._frameHz : 0,
             xrdapFailedReads: this._failedReads,
+            xrdapRadioRecoveries: this._radioRecoveries,
             xrdapReadRecovery: this._readRecovery,
             xrdapClockFallback: this.clockFallback,
             xrdapDroppedFrames: this._lastDropped,
@@ -318,6 +332,8 @@ class XrDapSamplingSession {
             try {
                 await this.native.connectSwd(handle, this.clockHz);
                 const info = await this.native.info(handle);
+                this._radioFeatures = info.features;
+                this._radioMaxItems = info.maxItems;
                 this._supportsSampling = (info.features & CAP_SAMPLE) !== 0;
                 if (
                     info.version !== 2 ||
@@ -347,9 +363,11 @@ class XrDapSamplingSession {
         });
     }
 
-    async _checkTargetIdentity(handle) {
+    async _checkTargetIdentity(handle, requiredUid = this._radioUid) {
+        const wireless = this.options.selectionIdentity?.remoteIdentity?.startsWith("HOST/");
+        if (wireless && this.identity && !requiredUid) throw new Error("原目标板 UID 不可用，无法确认无线重连目标。");
         const reads = identityReads(this.target);
-        if (!reads.length) return;
+        if (!reads.length && !requiredUid) return;
         const reqItems = [];
         const fieldRanges = [];
         for (const [field, address, words] of reads) {
@@ -372,6 +390,7 @@ class XrDapSamplingSession {
                 identity[field] = slice.map((r) => formatIdentityWord(r.value)).join("");
             }
         }
+        if (requiredUid && requiredUid !== identity.uid) throw new Error("无法确认原目标板 UID，已停止无线采样。");
         if (this.targetCheck && typeof this.handlers.onTargetIdentity === "function") {
             this.handlers.onTargetIdentity(this.targetCheck.checkId, identity);
         }
@@ -383,12 +402,24 @@ class XrDapSamplingSession {
                 ) || "cpuid";
             throw targetMismatchError(this.targetCheck, identity, mismatchField);
         }
+        // Preserve the first verified UID across every reconnect, including SUB_START clock fallback.
+        if (wireless && /^[A-F0-9]{24}$/.test(identity.uid) && !/^(0+|F+)$/.test(identity.uid))
+            this._radioUid ||= identity.uid;
         this.identity = identity;
     }
 
     async _reconfigureSampling() {
         return this._enqueue(async () => {
-            if (!this._handle || this.stopped || this.connectionFailed) return;
+            if (this.stopped || this.connectionFailed) return;
+            if (this._pendingRadio && this.samplingEnabled && this._compiled) {
+                const { error, startT } = this._pendingRadio;
+                return require("./services/xrdapRecovery").recoverRadio(this, error, {
+                    plan: this._compiled,
+                    lastT: startT,
+                    delivery: this._delivery
+                });
+            }
+            if (!this._handle) return;
             if (
                 this.samplingEnabled &&
                 [this._subscription, this._hostPolling].some(
@@ -545,6 +576,7 @@ class XrDapSamplingSession {
             if (!fallbackClockHz) throw error;
             const fromKhz = Math.round(this.clockHz / 1000);
             this.invalidateTarget();
+            const reconnecting = this._reconnecting;
             this._reconnecting = true;
             try {
                 await this.native.connectSwd(this._handle, fallbackClockHz);
@@ -552,7 +584,7 @@ class XrDapSamplingSession {
                 await this._checkTargetIdentity(this._handle);
                 await startSampling();
             } finally {
-                this._reconnecting = false;
+                this._reconnecting = reconnecting;
             }
             this.clockFallback = { from: fromKhz, to: Math.round(fallbackClockHz / 1000) };
             this.handlers.onStatus?.({
@@ -586,7 +618,12 @@ class XrDapSamplingSession {
     async _pollOnceLocked() {
         const subscription = this._subscription;
         if (this.stopped || !this.samplingEnabled || !subscription || !this._handle) return;
-        const meta = await this.native.subPoll(this._handle, this._pollBuffer);
+        let meta;
+        try {
+            meta = await this.native.subPoll(this._handle, this._pollBuffer);
+        } catch (error) {
+            return require("./services/xrdapRecovery").recoverRadio(this, error, subscription);
+        }
         const { hasData, persistentFailure } = this._emitPollResult(meta, subscription);
         const stoppedOnProbe = !meta.samplingOnProbe && meta.pendingFrames === 0 && meta.remainingBytes === 0;
         if (stoppedOnProbe) this._subscription = null;
@@ -856,6 +893,7 @@ class XrDapSamplingSession {
             error.details = {
                 ...error.details,
                 xrdapFailedReads: this._failedReads,
+                xrdapRadioRecoveries: this._radioRecoveries,
                 xrdapReadRecovery: this._readRecovery
             };
         }
@@ -1265,6 +1303,8 @@ class XrDapSamplingSession {
 
     async stop({ discardPending = false } = {}) {
         this.stopped = true;
+        this._pendingRadio = null;
+        this._cancelRadioWait?.();
         this.samplingEnabled = false;
         if (this.recoveringReads) this._readRecovery = { ...this._readRecovery, state: "cancelled" };
         this._cancelPollTimer();

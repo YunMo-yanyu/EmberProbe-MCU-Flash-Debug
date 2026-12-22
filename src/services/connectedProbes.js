@@ -601,10 +601,40 @@ class ConnectedProbes {
         this.refresh().catch((error) => console.error("Probe list refresh failed:", error.message));
     }
     async selectForAgent(params) {
-        if (!params || !validation.connectedProbeId(params.deviceId) || Object.keys(params).length !== 1)
+        const wireless = params && Object.hasOwn(params, "xrdapAlias");
+        if (
+            !params ||
+            !validation.connectedProbeId(params.deviceId) ||
+            Object.keys(params).length !== (wireless ? 2 : 1) ||
+            !Object.hasOwn(params, "deviceId")
+        )
             throw Object.assign(new Error("Pass the exact deviceId from probe.list"), {
                 code: "PROBE_SELECTION_INVALID"
             });
+        if (wireless) {
+            const selected = this.selection().get();
+            if (
+                selected?.source !== "user" ||
+                selected.deviceId !== params.deviceId ||
+                selected.family !== "cmsis-dap" ||
+                typeof params.xrdapAlias !== "string" ||
+                !params.xrdapAlias
+            )
+                throw Object.assign(new Error("Select the exact XR-DAP USB device first"), {
+                    code: "PROBE_SELECTION_INVALID"
+                });
+            const pin = await require("./xrdapPanel").chooseAlias(
+                this._vscode,
+                this.host._context.workspaceState,
+                this.host,
+                { serial: selected.probeSerial, alias: params.xrdapAlias }
+            );
+            if (!pin || this.selection().get()?.deviceId !== params.deviceId)
+                throw Object.assign(new Error("XR-DAP route selection cancelled or changed"), {
+                    code: "PROBE_SELECTION_INVALID"
+                });
+            return { deviceId: params.deviceId, probe: selected.probe, state: "selected", radio: pin };
+        }
         const view = await this.select(params.deviceId);
         return { deviceId: view?.deviceId || "", probe: view?.debugger || "", state: view?.state || "unknown" };
     }

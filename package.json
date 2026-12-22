@@ -105,6 +105,15 @@
     },
     "commands": [
       {
+        "command": "mcu-vscode.xrdapPeers",
+        "title": "EmberProbe: XR-DAP 无线配对",
+        "icon": "$(radio-tower)"
+      },
+      {
+        "command": "mcu-vscode.xrdapTarget",
+        "title": "EmberProbe: XR-DAP 选择目标"
+      },
+      {
         "command": "mcu-vscode.folderDebug",
         "title": "EmberProbe: 启动调试"
       },
@@ -200,6 +209,11 @@
     ],
     "menus": {
       "view/title": [
+        {
+          "command": "mcu-vscode.xrdapPeers",
+          "group": "navigation",
+          "when": "view == mcu-vscode.mainView"
+        },
         {
           "command": "mcu-vscode.rttClearTerminal",
           "group": "navigation",

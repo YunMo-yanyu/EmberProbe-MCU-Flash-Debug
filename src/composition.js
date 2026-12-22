@@ -164,6 +164,7 @@ function createProbeServices(host, context, vscode) {
         }
     });
     const probeConnectionService = new ProbeConnectionService({
+        checkRadio: (result) => require("./services/xrdapRadio").checkRoute(context.workspaceState, result),
         getConfig: () => host._configurationStore.snapshot(),
         getSuccessfulConnection: () => host._connectedProbes.selection().get(),
         saveSuccessfulConnection: (value) =>

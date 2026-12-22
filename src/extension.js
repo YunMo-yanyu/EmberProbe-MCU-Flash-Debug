@@ -26,6 +26,15 @@ function activate(context) {
     const userSelection = [vscode.TextEditorSelectionChangeKind.Keyboard, vscode.TextEditorSelectionChangeKind.Mouse];
 
     const subscriptions = [
+        require("./services/xrdapPanel").registerRadioPanel(vscode, context.workspaceState, provider),
+        vscode.commands.registerCommand("mcu-vscode.xrdapTarget", async (request) => {
+            if (request !== undefined) return require("./services/xrdapPanel").chooseAlias(vscode, context.workspaceState, provider, request);
+            try {
+                await require("./services/xrdapRadio").chooseTarget(vscode, context.workspaceState, provider);
+            } catch (error) {
+                void vscode.window.showErrorMessage(error.message);
+            }
+        }),
         vscode.window.registerWebviewViewProvider("mcu-vscode.mainView", provider, {
             webviewOptions: { retainContextWhenHidden: true }
         }),

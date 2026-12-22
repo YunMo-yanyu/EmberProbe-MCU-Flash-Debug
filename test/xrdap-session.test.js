@@ -754,31 +754,96 @@ async function testSubStartKeepsClockForOtherFailures() {
     assert.strictEqual(calls.includes("close"), true);
 }
 
+function testSharedScalarDelivery() {
+    const { deliverRawSampleFrames } = require("../src/services/batchedFrameDelivery");
+    const service = new LiveWatchService(elfSymbols);
+    const decode = service.decodeConsumerSamples.bind(service);
+    let calls = 0;
+    service.decodeConsumerSamples = (...args) => {
+        calls++;
+        return decode(...args);
+    };
+    const entries = ["a", "b", "c"].map((watchKey) => ({
+        watchKey,
+        historySignature: "v",
+        latestSamples: new Map(),
+        historyItems: [{ name: "v" }],
+        historyIdentities: new Map([["v", watchKey]])
+    }));
+    entries[1].historyClearedAt = 1;
+    const graphs = new Map(entries.map((e) => [e.watchKey, new Map([["v", e.watchKey === "c" ? "i32" : "u32"]])]));
+    const archived = new Map(),
+        history = new Map();
+    const host = {
+        _debugSamplingScope: (k) => k,
+        _liveWatchService: service,
+        _samplingArchive: { appendFrames: (rows, key) => archived.set(key, rows) },
+        _chartHistory: {},
+        _historyFeed: {
+            queueAppend: (entry, points) => {
+                assert(archived.has(entry.watchKey));
+                history.set(entry.watchKey, points);
+            }
+        }
+    };
+    const controller = {
+        host,
+        chartConsumers: () => entries,
+        cachedConsumerTypes: () => ({ graphs }),
+        compositeMap: () => new Map()
+    };
+    const frames = [1, 2, 3].map((t) => ({ t, samples: [{ name: "v", bytes: Buffer.alloc(4, 255) }] }));
+    deliverRawSampleFrames(controller, frames, { graphNames: ["v"], sidebarNames: [] });
+    assert.equal(calls, 6);
+    for (const e of entries) {
+        const key = e.watchKey;
+        const times = key === "b" ? [2, 3] : [1, 2, 3];
+        assert.deepStrictEqual(
+            history.get(key).map((s) => s.t),
+            times
+        );
+        assert.deepStrictEqual(
+            archived.get(key).map((row) => row.timestampMs),
+            times
+        );
+        assert(archived.get(key).every((row) => row.samples[0].historyIdentity === key));
+        assert.equal(e.latestSamples.get("v").value, key === "c" ? -1 : 4294967295);
+    }
+}
+
 async function testWorkerBatchingAndArchiveAppendFrames() {
     const outbound = [];
     let sessionHandlers;
     const port = new EventEmitter();
     port.postMessage = (msg) => outbound.push(msg);
 
-    runWorker(port, { backend: "xrdap" }, (_cfg, handlers) => {
-        sessionHandlers = handlers;
-        return {
-            targetEpoch: 0,
-            samplingEnabled: true,
-            stopped: false,
-            unlimitedActive: true,
-            stats: () => ({ backend: "xrdap" }),
-            setSamplingPlan() {},
-            setSamplingEnabled() {},
-            stop: async () => true
-        };
-    });
+    const clock = new FakeClock();
+    runWorker(
+        port,
+        { backend: "xrdap" },
+        (_cfg, handlers) => {
+            sessionHandlers = handlers;
+            return {
+                targetEpoch: 0,
+                samplingEnabled: true,
+                stopped: false,
+                unlimitedActive: true,
+                stats: () => ({ backend: "xrdap" }),
+                setSamplingPlan() {},
+                setSamplingEnabled() {},
+                stop: async () => true
+            };
+        },
+        clock.now,
+        clock
+    );
 
     const frames = Array.from({ length: 50 }, (_, i) => ({
         t: 1000 + i * 0.2,
         samples: [{ name: "v", bytes: Buffer.from(new Int32Array([i * 10]).buffer) }]
     }));
     sessionHandlers.onSampleFrames(frames, { graphNames: ["v"], sidebarNames: [] });
+    await clock.advance(10);
     const sampleMsg = outbound.find((m) => m.event === "samples");
     assert.ok(sampleMsg);
     assert.strictEqual(sampleMsg.batch.length, 1);
@@ -1366,6 +1431,10 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
     await scenario(
         "XR-DAP writes require the current target and write capability",
         testWriteRejectsStaleTargetAndMissingCapability
+    );
+    scenario(
+        "Share scalar decodes without crossing panel types, history or clear boundaries",
+        testSharedScalarDelivery
     );
     await scenario(
         "samplingWorker multi-frame IPC and SamplingArchive.appendFrames",

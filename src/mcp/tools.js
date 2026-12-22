@@ -255,12 +255,19 @@ const TOOLS = [
         toolset: "core",
         title: "Select a connected debug probe",
         description:
-            "Set the workspace's probe to the device the user chose. Get its exact id from probe_list. Stop active debug and sampling sessions before changing the selection.",
+            "Set the workspace's probe to the device the user chose. Get its exact id from probe_list. Stop active debug and sampling sessions before changing the selection. For XR-DAP, first select USB, then repeat with the same deviceId and xrdapAlias. Wait for user confirmation and verify the returned radio identity before flash_program. Stop on failure.",
         methods: ["probe.select"],
-        inputSchema: object({ deviceId: str("Exact device id from probe_list", { minLength: 1, maxLength: 512 }) }, [
-            "deviceId"
-        ]),
-        request: (args) => ({ method: "probe.select", params: { deviceId: args.deviceId } })
+        inputSchema: object(
+            {
+                deviceId: str("Exact device id from probe_list", { minLength: 1, maxLength: 512 }),
+                xrdapAlias: str("Exact paired alias on the already selected XR-DAP USB probe", {
+                    minLength: 1,
+                    maxLength: 16
+                })
+            },
+            ["deviceId"]
+        ),
+        request: (args) => ({ method: "probe.select", params: args })
     },
     {
         name: "probe_scan_targets",

@@ -40,6 +40,32 @@ function estimateHistoryBytes(value) {
     return Math.min(bytes, MAX_BACKLOG_BYTES + 1);
 }
 
+// The history store consumes only time, name, value and exact text. Transfer a fresh
+// numeric buffer so the archive and sidebar can keep using the original samples.
+function packHistory(samples) {
+    if (!Array.isArray(samples) || samples.length < 64 || samples.length > 65536) return null;
+    const data = new Float64Array(samples.length * 3);
+    const names = [];
+    const indexes = new Map();
+    const texts = [];
+    for (let i = 0; i < samples.length; i++) {
+        const { name, t, value, valueText } = samples[i];
+        if (typeof name !== "string" || !Number.isFinite(t) || typeof value !== "number") return null;
+        let index = indexes.get(name);
+        if (index === undefined) {
+            index = names.length;
+            indexes.set(name, index);
+            names.push(name);
+        }
+        data[3 * i] = index;
+        data[3 * i + 1] = t;
+        data[3 * i + 2] = value;
+        if (valueText != null && (Object.is(value, -0) || String(valueText) !== String(value)))
+            texts.push([i, String(valueText)]);
+    }
+    return { data, names, texts };
+}
+
 class ChartHistoryService {
     constructor(options = {}) {
         this.options = options;
@@ -137,7 +163,10 @@ class ChartHistoryService {
         return new Promise((resolve, reject) => {
             this.pending.set(id, { resolve, reject, bytes });
             try {
-                this.worker.postMessage({ id, method, args });
+                const packed = method === "append" && packHistory(args[1]);
+                if (packed)
+                    this.worker.postMessage({ id, method, args: [args[0], packed, args[2]] }, [packed.data.buffer]);
+                else this.worker.postMessage({ id, method, args });
             } catch (error) {
                 this.pending.delete(id);
                 this.queuedBytes -= bytes;

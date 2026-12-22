@@ -976,6 +976,7 @@ module.exports = Object.freeze({
     "live.dapFailed": "DAP 读取失败，未更新暂停快照",
     "live.debugConflict": "存在多个调试会话，无法确定目标工作区",
     "live.restoring": "调试已结束，正在等待探针释放并恢复采样…",
+    "live.xrdapReconnecting": "无线采样中断，正在重新连接并核对目标板…",
     "live.samplingReconnecting": "采样超时，正在重新连接同一探针和目标板…",
     "live.needConfig": "请先选择调试器与 MCU 目标",
     "live.needVar": "请先添加要观察的变量",
@@ -1347,5 +1348,6 @@ module.exports = Object.freeze({
     "err.BACKEND_BLOCKED": "当前硬件后端尚未就绪，暂不能执行此操作。",
     "err.BACKEND_NOT_FOUND": "未找到请求的硬件后端。",
     "err.ENDPOINT_INVALID": "调试器端点地址无效。",
+    ...require("./xrdap").zh,
     ...nearDap.zh
 });

@@ -114,6 +114,10 @@ const validator = new AjvJsonSchemaValidator();
             method: "probe.select",
             params: { deviceId: String.raw`USB\A` }
         });
+        const wireless = { deviceId: "usb-a", xrdapAlias: "底盘" };
+        assert(schema("probe_select")(wireless).valid);
+        assert(!schema("probe_select")({ ...wireless, xrdapAlias: "" }).valid);
+        assert.deepStrictEqual(selectProbe.request(wireless), { method: "probe.select", params: wireless });
         assert.strictEqual(schema("flash_program")({ transport: "usb" }).valid, false);
         assert.strictEqual(schema("flash_program")({ probeSerial: "0001A" }).valid, true);
         assert.strictEqual(schema("flash_verify")({ remember: true }).valid, false, "verification never remembers");

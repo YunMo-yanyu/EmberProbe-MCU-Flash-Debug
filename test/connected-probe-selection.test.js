@@ -214,7 +214,14 @@ async function main() {
 
     await scenario("An Agent selects the exact connected probe through the shared sidebar selection", async () => {
         const connected = provider._connectedProbes;
-        for (const params of [null, {}, { deviceId: "" }, { deviceId: first.id, probeSerial: "5678" }])
+        for (const params of [
+            null,
+            {},
+            { deviceId: first.id, xrdapAlias: "底盘" },
+            { deviceId: second.id, xrdapAlias: "底盘" },
+            { deviceId: "" },
+            { deviceId: first.id, probeSerial: "5678" }
+        ])
             await assert.rejects(connected.selectForAgent(params), { code: "PROBE_SELECTION_INVALID" });
         await assert.rejects(connected.selectForAgent({ deviceId: "missing" }), { code: "PROBE_SELECTED_NOT_FOUND" });
         assert.strictEqual(selectedId(), second.id);

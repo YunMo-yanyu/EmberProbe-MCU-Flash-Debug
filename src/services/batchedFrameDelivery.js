@@ -4,6 +4,19 @@ const { CACHE_KEYS } = require("../cacheKeys");
 const { collectRuntimeHistoryLeaves } = require("./liveWatchService");
 const { RuntimeSampleHold } = require("./runtimeSampleHold");
 
+function scalarFrameCache(shared, types, composites) {
+    if (!types?.size || composites?.size) return null;
+    for (const type of types.values()) if (typeof type !== "string") return null;
+    outer: for (const item of shared) {
+        if (item.types.size !== types.size) continue;
+        for (const [name, type] of types) if (item.types.get(name) !== type) continue outer;
+        return item.frames;
+    }
+    const frames = [];
+    shared.push({ types, frames });
+    return frames;
+}
+
 /**
  * Decodes and delivers a batch of `{ t, samples }` frames from any high-rate streaming backend
  * (such as XR-DAP or future wireless/DMA samplers) to chart consumers, history archive, and sidebar.
@@ -25,6 +38,12 @@ function deliverRawSampleFrames(controller, frames, consumers) {
     }
     if (Number.isFinite(maxFrameT)) controller.host._historyFeed?.noteSampleTime?.(maxFrameT);
 
+    // Reuse scalar decodes only within this delivery. Panel histories, clear cutoffs,
+    // archive identities and latest-value maps remain independent.
+    const shared = [];
+    const graphFrames = graphNames
+        ? frames.map((frame) => frame.samples.filter((s) => s.graph !== false && graphNames.has(s.name)))
+        : frames.map((frame) => frame.samples.filter((s) => s.graph !== false));
     for (const entry of controller.chartConsumers()) {
         if (
             !entry.historySignature ||
@@ -35,6 +54,8 @@ function deliverRawSampleFrames(controller, frames, consumers) {
         const scope = controller.host._debugSamplingScope(entry.watchKey);
         const graphTypeMap = types.graphs.get(entry.watchKey);
         const compMap = controller.compositeMap(entry.watchKey);
+        const cache = scalarFrameCache(shared, graphTypeMap, compMap);
+        const draw = controller.host._chartHistory && !entry.archiveOnly;
         let historyTypeMap = entry.historyTypes || graphTypeMap;
         let archiveNames = entry.archiveNames;
         let historyIdentities = entry.historyIdentities;
@@ -64,30 +85,24 @@ function deliverRawSampleFrames(controller, frames, consumers) {
             const frame = frames[fi];
             const t = frame.t;
             if (clearedAt !== undefined && t <= clearedAt) continue;
-            const srcSamples = frame.samples;
-            let rawSamples;
-            if (srcSamples.length === 1) {
-                const only = srcSamples[0];
-                if (only.graph === false || (graphNames && !graphNames.has(only.name))) continue;
-                rawSamples = srcSamples;
-            } else {
-                rawSamples = [];
-                for (let si = 0; si < srcSamples.length; si++) {
-                    const sample = srcSamples[si];
-                    if (sample.graph !== false && (!graphNames || graphNames.has(sample.name))) {
-                        rawSamples.push(sample);
-                    }
-                }
-                if (!rawSamples.length) continue;
-            }
+            const rawSamples = graphFrames[fi];
+            if (!rawSamples.length) continue;
             if (Number.isFinite(t) && t > entryMaxT) entryMaxT = t;
-            const decoded = controller.host._liveWatchService.decodeConsumerSamples(
-                rawSamples,
-                t,
-                graphTypeMap,
-                compMap,
-                entry.latestSamples
-            );
+            const decoded =
+                cache?.[fi] ??
+                controller.host._liveWatchService.decodeConsumerSamples(
+                    rawSamples,
+                    t,
+                    graphTypeMap,
+                    compMap,
+                    entry.latestSamples
+                );
+            if (cache) {
+                if (cache[fi]) {
+                    for (const sample of decoded.scalarSamples) entry.latestSamples?.set(sample.name, sample);
+                } else if (!decoded.compositeSamples.length && !rawSamples.some((s) => s.runtimeTree || s.diagnostic))
+                    cache[fi] = decoded;
+            }
             if (decoded.scalarSamples.length || decoded.compositeSamples.length) {
                 lastDecoded = decoded;
                 lastDecodedT = t;
@@ -122,7 +137,7 @@ function deliverRawSampleFrames(controller, frames, consumers) {
             const archiveSamples = new Array(recorded.length);
             for (let ri = 0; ri < recorded.length; ri++) {
                 const sample = recorded[ri];
-                historyBatch.push(sample);
+                if (draw) historyBatch.push(sample);
                 const archiveName = resolveArchiveName(sample.name);
                 const historyIdentity = historyIdentities?.get(sample.name);
                 archiveSamples[ri] = historyIdentity
@@ -132,15 +147,15 @@ function deliverRawSampleFrames(controller, frames, consumers) {
             archiveRows.push({ timestampMs: t, samples: archiveSamples });
         }
 
+        if (archiveRows.length) {
+            controller.host._samplingArchive.appendFrames(archiveRows, scope);
+        }
         if (Number.isFinite(entryMaxT)) controller.host._historyFeed?.noteSampleTime?.(entryMaxT, entry);
         if (entry.ready && lastDecoded) {
             controller._postWebviewBatch(entry, lastDecoded.scalarSamples, lastDecoded.compositeSamples, lastDecodedT);
         }
-        if (historyBatch.length && controller.host._chartHistory && !entry.archiveOnly) {
+        if (historyBatch.length) {
             controller.host._historyFeed.queueAppend(entry, historyBatch, lastFrame.t);
-        }
-        if (archiveRows.length) {
-            controller.host._samplingArchive.appendFrames(archiveRows, scope);
         }
     }
 

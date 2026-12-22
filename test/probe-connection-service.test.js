@@ -9,6 +9,33 @@ const { scenario } = require("./helpers/scenario");
 const { nativeSamplingIdentity, nativeProbeSelection } = require("../src/services/nativeSamplingService");
 
 async function main() {
+    await scenario("reject unpinned target scans before OpenOCD and discard prior radio readings", async () => {
+        const device = { id: "usb1", attachmentId: "same", serial: "XRobot-XRDAP-ABCDEF123456" };
+        let opens = 0,
+            checks = 0;
+        const service = new ProbeConnectionService({
+            getConfig: () => ({}),
+            prepareConnection: async () => ({ probeSerial: "XRobot-XRDAP-ABCDEF123456" }),
+            checkRadio: async (connection) => {
+                checks++;
+                assert.equal(connection.probeSerial, "XRobot-XRDAP-ABCDEF123456");
+                throw Error("route mismatch");
+            },
+            runOpenOcd: async () => {
+                opens++;
+            }
+        });
+        await assert.rejects(service.readTargetIdentity({ target: "stm32h7x.cfg" }), /route mismatch/);
+        assert.equal(checks, 1);
+        assert.equal(opens, 0);
+        service.rememberTargetReading(device, { uid: "old" });
+        const unrelated = { id: "usb2", serial: "STLINK" };
+        service.rememberTargetReading(unrelated, { uid: "keep" });
+        service.invalidateRadioTargets(new Set([device.serial]));
+        assert.equal(service.targetReading(unrelated).uid, "keep");
+        assert.equal(service.targetReading(device), null);
+        service.dispose();
+    });
     await scenario(
         "an unrelated setting preserves a native session and changing the selected USB identity invalidates it",
         () => {

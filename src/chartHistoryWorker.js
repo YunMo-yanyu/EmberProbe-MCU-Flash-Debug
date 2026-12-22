@@ -6,6 +6,14 @@ const { readArchive } = require("./services/samplingArchiveFormat");
 const { serializeError } = require("./services/errorEnvelope");
 const { encodeViewport } = require("./webview/liveWatch/chartTransport");
 
+function* unpackHistory({ data, names, texts }) {
+    let text = 0;
+    for (let i = 0; i < data.length; i += 3) {
+        const valueText = texts[text]?.[0] === i / 3 ? texts[text++][1] : undefined;
+        yield { name: names[data[i]], t: data[i + 1], value: data[i + 2], valueText };
+    }
+}
+
 async function restoreHistory(store, request) {
     if (!request.cutoff || !Number.isFinite(request.lastTimestampMs)) return store.status(request.scope);
     const state = store._scope(request.scope);
@@ -126,6 +134,7 @@ function run(port, options = {}) {
             ) {
                 const operation =
                     method === "viewport" ? "archiveViewport" : method === "freeze" ? "freezeArchive" : method;
+                if (method === "append" && args[1]?.data instanceof Float64Array) args[1] = unpackHistory(args[1]);
                 result = await store[operation](...args);
                 if (method === "configure") {
                     await store.resolveBounds(args[0]);

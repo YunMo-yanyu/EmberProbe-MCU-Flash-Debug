@@ -818,6 +818,7 @@ class LiveWatchController {
         if (!entry.ready) return;
         entry._pendingScalars = latestByName(entry._pendingScalars, scalarSamples);
         entry._pendingComposites = latestByName(entry._pendingComposites, compositeSamples);
+        entry._pendingTime = t;
         if (!entry._batchTimer)
             entry._batchTimer = setTimeout(() => {
                 entry._batchTimer = null;
@@ -830,7 +831,7 @@ class LiveWatchController {
                     entry.post({
                         type: "chartValues",
                         samples: scalars,
-                        t,
+                        t: entry._pendingTime,
                         actualHz: status.actualHz,
                         bytesPerSecond: status.bytesPerSecond,
                         unlimitedActive: status.unlimitedActive,
@@ -847,7 +848,7 @@ class LiveWatchController {
                     entry.post({
                         type: "liveCompositeSample",
                         samples: composites,
-                        t,
+                        t: entry._pendingTime,
                         actualHz: status.actualHz,
                         bytesPerSecond: status.bytesPerSecond
                     });

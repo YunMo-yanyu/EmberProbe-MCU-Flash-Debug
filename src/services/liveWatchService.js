@@ -400,6 +400,12 @@ class LiveWatchService {
     }
 
     decodeHistorySamples(samples, time, items, decodedScalars = []) {
+        if (
+            Array.isArray(items) &&
+            items.length === decodedScalars.length &&
+            items.every((item, i) => item.name === decodedScalars[i].name)
+        )
+            return decodedScalars;
         const raw = new Map(samples.map((sample) => [sample.name, sample]));
         const decoded = new Map(decodedScalars.map((sample) => [sample.name, sample]));
         const result = [];

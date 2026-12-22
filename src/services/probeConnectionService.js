@@ -47,6 +47,7 @@ function mergedIdentity(previous, identity, target) {
 class ProbeConnectionService {
     constructor(options) {
         this.getConfig = options.getConfig;
+        this.checkRadio = options.checkRadio;
         this.onSelectionRequired = options.onSelectionRequired || (() => {});
         this.prepareConnection =
             options.prepareConnection ||
@@ -103,14 +104,14 @@ class ProbeConnectionService {
     }
 
     targetReading(device) {
-        return this.targetReadings.get(targetKey(device)) || null;
+        return this.targetReadings.get(targetKey(device))?.identity || null;
     }
 
     rememberTargetReading(device, identity) {
         const key = targetKey(device);
         this.targetReadings.delete(key);
         if (!identity) return;
-        this.targetReadings.set(key, identity);
+        this.targetReadings.set(key, { serial: device.serial, identity });
         if (this.targetReadings.size > MAX_TARGET_READINGS)
             this.targetReadings.delete(this.targetReadings.keys().next().value);
     }
@@ -120,9 +121,18 @@ class ProbeConnectionService {
             if (key.startsWith(`${deviceId}|`)) this.targetReadings.delete(key);
     }
 
+    // Changing a radio slot leaves both USB device ID and attachment ID intact.
+    invalidateRadioTargets(serials) {
+        for (const [key, reading] of this.targetReadings)
+            if (serials.has(reading.serial)) this.targetReadings.delete(key);
+        for (const [id, check] of this.issuedChecks) if (serials.has(check.serial)) this.issuedChecks.delete(id);
+        if (this.targetMismatch && serials.has(this.targetMismatch.serial)) this.clearTargetMismatch();
+    }
+
     // A simplified chip read on one probe: init, three identity reads and shutdown, without halting the target.
     async readTargetIdentity(request) {
         const connection = await this.prepareConnection(request);
+        await this.checkRadio?.(connection);
         request.assertCurrent?.();
         const monitor = targetCheckMonitor(null);
         await this.runOpenOcd({
@@ -377,7 +387,14 @@ class ProbeConnectionService {
             try {
                 const prepared = await this.prepareConnection(request, preparationOptions);
                 this.beforePrepare();
-                const result = prepared;
+                const radio = await this.checkRadio?.(prepared);
+                const result = radio
+                    ? {
+                          ...prepared,
+                          xrdapRadioLimited: radio.limited,
+                          selectionIdentity: { ...prepared.selectionIdentity, remoteIdentity: radio.target }
+                      }
+                    : prepared;
                 const current = this._effectiveSettingsIdentity(this.getConfig());
                 if (
                     JSON.stringify(current) !== expectedSettings ||
@@ -403,7 +420,10 @@ class ProbeConnectionService {
                       })
                     : null;
                 if (targetCheck) {
-                    this.issuedChecks.set(targetCheck.checkId, targetCheck);
+                    this.issuedChecks.set(targetCheck.checkId, {
+                        ...targetCheck,
+                        serial: result.selectionIdentity?.serial
+                    });
                     if (this.issuedChecks.size > MAX_ISSUED_CHECKS)
                         this.issuedChecks.delete(this.issuedChecks.keys().next().value);
                 }

@@ -1058,6 +1058,7 @@ module.exports = Object.freeze({
     "live.dapFailed": "DAP read failed; the paused snapshot was not updated",
     "live.debugConflict": "Multiple debugger sessions match; the workspace target is ambiguous",
     "live.restoring": "Debugging ended; waiting for the probe and restoring sampling…",
+    "live.xrdapReconnecting": "Wireless sampling interrupted. Reconnecting and verifying the target…",
     "live.samplingReconnecting": "Sampling timed out. Reconnecting to the same probe and target…",
     "live.needConfig": "Select a debugger and MCU target first",
     "live.needVar": "Add a variable to watch first",
@@ -1437,5 +1438,6 @@ module.exports = Object.freeze({
     "err.BACKEND_BLOCKED": "The active hardware backend is not ready for this operation.",
     "err.BACKEND_NOT_FOUND": "The requested hardware backend is not available.",
     "err.ENDPOINT_INVALID": "The debug probe endpoint address is invalid.",
+    ...require("./xrdap").en,
     ...nearDap.en
 });

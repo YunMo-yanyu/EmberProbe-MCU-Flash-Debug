@@ -16,7 +16,7 @@ const sidebar = { graphNames: [], sidebarNames: ["a", "b"] };
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 // Drives samplingWorker.run with a fake session and a controllable monotonic clock.
-function harness({ unlimited = false } = {}) {
+function harness({ unlimited = false, timers } = {}) {
     const port = new EventEmitter();
     const messages = [];
     port.postMessage = (message) => messages.push(message);
@@ -42,13 +42,17 @@ function harness({ unlimited = false } = {}) {
             handlers = next;
             return session;
         },
-        () => clock
+        () => clock,
+        timers
     );
     return {
         port,
         messages,
         holds,
         session,
+        emitFrames: (frames, consumers, delivery) => handlers.onSampleFrames(frames, consumers, delivery),
+        frames: (t) => handlers.onSampleFrames([{ t, samples: [{ name: "g", bytes: [t % 256] }] }], graph),
+        gap: (t) => handlers.onSampleGap({ startT: t, endT: t, batches: 1 }),
         sample: (t, consumers, samples = [{ name: "g", bytes: [1, 2, 3, 4] }]) =>
             handlers.onSample(samples, t, consumers),
         advance: (ms) => (clock += ms),
@@ -163,6 +167,81 @@ function testSidebarCoalescing() {
 }
 
 async function testDynamicSidebarFrames() {
+    await scenario("Keep 32 channels across five seconds without host ACKs at either poll size", async () => {
+        const { FakeClock } = require("./helpers/fake-clock");
+        const consumers = { graphNames: Array.from({ length: 32 }, (_, i) => "tick" + i), sidebarNames: [] };
+        for (const size of [1, 10]) {
+            const timers = new FakeClock();
+            const h = harness({ timers });
+            for (let t = 0; t < 5000; t += size) {
+                const frames = Array.from({ length: size }, (_, i) => ({
+                    t: t + i,
+                    samples: consumers.graphNames.map((name) => ({ name, bytes: [(t + i) % 256, 0, 0, 0] }))
+                }));
+                h.emitFrames(frames, consumers);
+                h.advance(size);
+                await timers.advance(size);
+                assert.equal(frames.length, size);
+            }
+            assert.equal(h.posted().length, 1);
+            for (let i = 0; i < 100; i++) h.ack();
+            const delivered = h.posted().flatMap((m) => m.batch.flatMap((b) => b.frames));
+            assert.equal(delivered.length, 5000);
+            assert(
+                delivered.every(
+                    (f, t) => f.t === t && f.samples.length === 32 && f.samples.every((s) => s.bytes[0] === t % 256)
+                )
+            );
+            assert.equal(h.errors().length, 0);
+        }
+    });
+    await scenario("Keep plan boundaries and report original poll count on backlog overflow", async () => {
+        const { FakeClock } = require("./helpers/fake-clock");
+        const timers = new FakeClock();
+        const h = harness({ timers });
+        const point = (t, generation) =>
+            h.emitFrames([{ t, samples: [{ name: "g", bytes: [1] }] }], graph, { generation });
+        point(0, 1);
+        point(1, 2);
+        await timers.advance(10);
+        assert.deepStrictEqual(
+            h.posted()[0].batch.map((b) => b.generation),
+            [1, 2]
+        );
+        for (let i = 2; i < 12; i++) point(i, 2);
+        h.advance(31000);
+        point(12, 2);
+        h.ack();
+        assert.deepStrictEqual(h.posted()[1].batch[0].gap, { startT: 2, endT: 11, batches: 10 });
+        assert.equal(h.posted()[1].batch[1].frames[0].t, 12);
+    });
+    await scenario("Batch 1 kHz graph traffic without losing points across gaps or stop", async () => {
+        const { FakeClock } = require("./helpers/fake-clock");
+        const timers = new FakeClock();
+        const h = harness({ timers });
+        h.session.capabilities = { drainOnStop: true };
+        for (let i = 0; i < 1000; i++) {
+            h.frames(i);
+            await timers.advance(1);
+            if (i % 10 === 9) h.ack();
+        }
+        assert.equal(h.posted().length, 100);
+        assert.deepStrictEqual(
+            h.posted().flatMap((m) => m.batch[0].frames.map((f) => f.t)),
+            Array.from({ length: 1000 }, (_, i) => i)
+        );
+        h.frames(1000);
+        h.gap(1001);
+        assert.equal(h.posted().at(-1).batch[1].gap.startT, 1001);
+        h.ack();
+        h.frames(1002);
+        const stop = h.request(77, "stop");
+        await Promise.resolve();
+        assert.equal(h.posted().at(-1).batch[0].frames[0].t, 1002);
+        h.ack();
+        assert.equal((await stop).error, undefined);
+        assert.equal(timers.tasks.size, 0);
+    });
     await scenario("Preserve sidebar write observations and report dropped frames in order", async () => {
         const h = harness();
         assert.strictEqual((await h.request(1, "setSamplingPlan", [{ preserveSidebarFrames: true }])).error, undefined);
