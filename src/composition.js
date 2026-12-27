@@ -35,6 +35,7 @@ const { createAgentRoutes } = require("./services/agentRoutes");
 const { ElfService } = require("./services/elfService");
 const { OpenOcdStatusService } = require("./services/openocdStatusService");
 const { LegacySkillsCleanup } = require("./services/legacySkillsCleanup");
+const { ExtensionUpdates } = require("./services/extensionUpdates");
 const { BridgeRegistry, cleanupStaleEntries } = require("./services/bridgeRegistry");
 const { McpRegistration } = require("./services/mcpRegistration");
 const { ChipInfoService } = require("./services/chipInfoService");
@@ -65,6 +66,7 @@ const { RttController } = require("./services/rttController");
 const { RttTerminalService } = require("./services/rttTerminalService");
 const { NativeSamplingService } = require("./services/nativeSamplingService");
 const { SamplingConfiguration } = require("./services/samplingConfiguration");
+const { DeploymentController } = require("./services/deploymentController");
 const { createDefaultBackendRegistry, BackendRouter } = require("./backends");
 
 function activeOperationNames(host, probeCoordinator, debugBridge) {
@@ -93,6 +95,7 @@ function createRttController(host, vscode, ManagedOpenOcdSession) {
     return new RttController(host, {
         vscode,
         ManagedOpenOcdSession,
+        resolveDefmtHelper: () => host._nativeSamplingService.resolveExecutable(host._configurationStore.snapshot()),
         onStatus: (status) => host._rttTerminals.onStatus(status),
         onBeforeStop: () => host._rttTerminalController?.flush(),
         onData: (channel) => host._rttTerminalController?.dataArrived(channel),
@@ -295,8 +298,8 @@ function createSamplingServices(host, context, vscode) {
         beforePausedRead: () => host._writes.quiesceRuntimeRead()
     });
     const archiveLimitMiB = validation.clampInteger(
-        frontendConfiguration(vscode).get("samplingArchiveMaxMiB", 1024),
-        1024,
+        frontendConfiguration(vscode).get("samplingArchiveMaxMiB", 4096),
+        4096,
         64,
         102400
     );
@@ -437,8 +440,10 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
                 notice.error ? { level: "error", titleKey: "notice.svdFailed", error: notice.error } : notice
             ),
         onStatus: (status) => {
-            host._sampling.peripheralsChanged();
-            host._postPeripheralDebugStatus();
+            if (status.state !== "downloading" && status.state !== "validating" && status.state !== "cancelling") {
+                host._sampling.peripheralsChanged();
+                host._postPeripheralDebugStatus();
+            }
             host._webviewView?.webview.postMessage({ type: "svdStatus", ...status });
         }
     });
@@ -640,6 +645,7 @@ function createServices(host, context, { vscode }) {
             peripheralWriteAuthorization.confirmations.clear();
             rttInputAuthorization.confirmations.clear();
             flashAuthorization.confirmations.clear();
+            host._deploymentController?.onBackendChanged();
             host._notices?.clear("config", "mcu-vscode.autoDetect");
         },
         t: (key, params) => host._t(key, params)
@@ -647,6 +653,7 @@ function createServices(host, context, { vscode }) {
     return {
         ...probe,
         ...sampling,
+        extensionUpdates: new ExtensionUpdates({ vscode, context, notices: () => host._notices }),
         samplingConfiguration: new SamplingConfiguration({ host, vscode }),
         nativeSamplingService: new NativeSamplingService({
             extensionPath: context.extensionPath,
@@ -676,6 +683,7 @@ function createServices(host, context, { vscode }) {
         flashAuthorization,
         firmwareRecord,
         flashService: new FlashService(openocdRunner, nativeFlash),
+        deploymentController: new DeploymentController(host, { vscode }),
         faultService: new FaultService(faultInfo, elfSymbols),
         peripheralAccessService,
         svdPeripheralService,

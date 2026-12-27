@@ -450,6 +450,12 @@
         const out = [];
         const { showRaw = false, includePointers = false, maxArray = 16, onBranch, targetPath } = options;
         const maxDepth = symbol?.layoutExpansions ? MAX_LAYOUT_PATH_DEPTH : MAX_COMPOSITE_DEPTH;
+        // The static layout budget counts composite edges only. Detached expansions
+        // have a separate path limit that includes the terminal segment.
+        const childDepth = (depth, child) =>
+            symbol?.layoutExpansions || child.compositeLayout || child.members || child.kind === "array"
+                ? depth + 1
+                : depth;
         let visits = 0;
         const walk = (node, path, offset, labelPath, depth = 0, flags = {}) => {
             if (!node || node.unobservable || depth > maxDepth || out.length >= 1000 || ++visits > MAX_LAYOUT_VISITS)
@@ -474,11 +480,18 @@
                     promoted.kind === "value" &&
                     /^std::array</.test(String(promotedLayout.typeName || "").replace(/^(?:struct|class)\s+/, "")) &&
                     promoted.path === path + "._M_elems";
-                walk(promoted.node, keepSemanticPath ? path : promoted.path, promoted.offset, labelPath, depth + 1, {
-                    ...flags,
-                    isConst: flags.isConst || promoted.isConst,
-                    summaryTypeName: node.typeName || promotedLayout.typeName || flags.summaryTypeName
-                });
+                walk(
+                    promoted.node,
+                    keepSemanticPath ? path : promoted.path,
+                    promoted.offset,
+                    labelPath,
+                    childDepth(depth, promoted.node),
+                    {
+                        ...flags,
+                        isConst: flags.isConst || promoted.isConst,
+                        summaryTypeName: node.typeName || promotedLayout.typeName || flags.summaryTypeName
+                    }
+                );
                 return;
             }
             const layout = node.compositeLayout || node;
@@ -500,7 +513,7 @@
                         childPath,
                         offset + index * (Number(elementType.byteSize) || 0),
                         labelPath + "[" + index + "]",
-                        depth + 1,
+                        childDepth(depth, element),
                         {
                             ...flags,
                             summaryTypeName: undefined,
@@ -518,7 +531,7 @@
                         childPath,
                         offset + (Number(member.offset) || 0),
                         layoutMemberPath(labelPath, member),
-                        depth + 1,
+                        childDepth(depth, member),
                         {
                             ...flags,
                             summaryTypeName: undefined,

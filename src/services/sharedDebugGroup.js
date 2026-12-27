@@ -16,6 +16,8 @@ function groupIdentity(config) {
         config.selectionIdentity || null,
         config.adapterSpeedKhz || 0,
         config.cmsisDapQuirk || "auto",
+        config.dapPowerDownOnExit === true,
+        config.openocdFlashPreset || "",
         config.rtos || "",
         config.numberOfProcessors
     ]);

@@ -44,6 +44,7 @@ function activate(context) {
         vscode.window.registerWebviewViewProvider("emberprobe.rttTerminal", provider.rttPanel, {
             webviewOptions: { retainContextWhenHidden: true }
         }),
+        vscode.commands.registerCommand("mcu-vscode.rttFind", () => provider.rttPanel.find()),
         vscode.commands.registerCommand("mcu-vscode.rttClearTerminal", () => provider.rttPanel.clear()),
         vscode.commands.registerCommand("mcu-vscode.folderDebug", resource => provider.commandHandlers["mcu-vscode.debug"](resource)),
         vscode.commands.registerCommand("mcu-vscode.folderAttachDebug", resource => provider.commandHandlers["mcu-vscode.attachDebug"](resource)),
@@ -92,6 +93,8 @@ function activate(context) {
             await provider.refreshOpenOcdStatus(true);
         }),
         vscode.workspace.onDidChangeConfiguration(event => {
+            if (event.affectsConfiguration("extensions.autoCheckUpdates") && provider._sidebarReady && provider._webviewView?.visible)
+                provider._extensionUpdates.refresh().catch(console.error);
             if (event.affectsConfiguration("editor.mouseWheelZoom")) broadcastWebviewSettings(provider, vscode);
             if (["gdbPath", "armToolchainPath", "armToolchainPrefix", "objdumpPath"].some(
                 key => event.affectsConfiguration("emberprobe." + key)
@@ -99,7 +102,16 @@ function activate(context) {
             if (event.affectsConfiguration("emberprobe.experimental.externalGdb")) provider.debugLaunch.externalSettingsChanged().catch(console.error);
             const backendKeys = provider._backendRegistry
                 ? provider._backendRegistry.allSettingKeys().filter(key => key !== "samplingAdapterSpeedKhz")
-                : ["backend", "openocdPath", "transport", "adapterSpeedKhz", "cmsisDapQuirk", "xrdap.spec"];
+                : [
+                      "backend",
+                      "openocdPath",
+                      "transport",
+                      "adapterSpeedKhz",
+                      "cmsisDapQuirk",
+                      "dapPowerDownOnExit",
+                      "openocdFlashPreset",
+                      "xrdap.spec"
+                  ];
             const connectionChanged = backendKeys.some(key => event.affectsConfiguration("emberprobe." + key));
             const samplingSpeedChanged = event.affectsConfiguration("emberprobe.samplingAdapterSpeedKhz");
             if (connectionChanged || samplingSpeedChanged) provider.connectionConfigurationChanged(samplingSpeedChanged, !connectionChanged);
@@ -113,6 +125,7 @@ function activate(context) {
                 }
                 provider._postPeripheralDebugStatus();
                 provider._sampling.broadcastSamplingSpeedState();
+                provider.samplingFrequencyConfigurationChanged();
             } else if (connectionChanged || samplingSpeedChanged) {
                 provider._postProbeOperationStatus();
             }
@@ -120,6 +133,8 @@ function activate(context) {
             if (event.affectsConfiguration("emberprobe.samplingArchiveMaxMiB")) provider.samplingArchiveConfigurationChanged();
             if (event.affectsConfiguration("emberprobe.rtt")) provider.rttConfigurationChanged();
             if (["cubemxPath", "cubemx2Path"].some(key => event.affectsConfiguration("emberprobe." + key))) provider.refreshCubeMxStatus().catch(console.error);
+            if (event.affectsConfiguration("emberprobe.trustedExternalFlash"))
+                provider._deploymentController?.refresh().catch(console.error);
             if (event.affectsConfiguration("emberprobe.openocdPath")) {
                 openocdChecker.resetCache();
                 if (usesOpenOcdEnv()) provider.refreshOpenOcdStatus(true);
@@ -129,12 +144,14 @@ function activate(context) {
             await provider.stopAgentBridge().catch(() => {});
             provider._syncAgentBridge().catch(console.error);
             provider.legacySkillsCleanup().refresh().catch(console.error);
+            provider._deploymentController?.refresh().catch(console.error);
             provider.mcpConfigurationChanged();
         }),
         vscode.workspace.onDidGrantWorkspaceTrust(() => {
             provider.debugLaunch.scheduleGdbWarmup();
             provider._syncAgentBridge().catch(console.error);
             provider.legacySkillsCleanup().refresh().catch(console.error);
+            provider._deploymentController?.refresh().catch(console.error);
             provider.mcpConfigurationChanged();
         }),
         {

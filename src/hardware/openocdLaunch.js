@@ -1,12 +1,18 @@
 "use strict";
 
 const fs = require("fs");
+const { boardArch } = require("./boardFlash");
+const { relocatedTarget } = require("./targetDetection");
 const net = require("net");
 const path = require("path");
 const {
     normalizeProbeSerial,
     normalizeAdapterSpeed,
     normalizeCmsisDapQuirk,
+    normalizeDapPowerDownOnExit,
+    OPENOCD_FLASH_PRESETS,
+    normalizeOpenOcdFlashPreset,
+    openOcdFlashPresetArgs,
     probeFamily
 } = require("./probeConnection");
 const { leavesDirectory } = require("../fileIdentity");
@@ -209,6 +215,13 @@ function buildOpenOcdConfigArgs(launch, transport = "auto", connection = {}) {
     const serial = normalizeProbeSerial(connection.adapterSerial ?? connection.probeSerial, family);
     const speed = normalizeAdapterSpeed(connection.adapterSpeedKhz);
     const cmsisDapQuirk = normalizeCmsisDapQuirk(connection.cmsisDapQuirk);
+    const dapPowerDownOnExit = normalizeDapPowerDownOnExit(connection.dapPowerDownOnExit);
+    const openocdFlashPreset = normalizeOpenOcdFlashPreset(connection.openocdFlashPreset);
+    const targetRel =
+        launch?.scriptsRoot && launch?.targetPath
+            ? path.relative(path.join(launch.scriptsRoot, "target"), launch.targetPath).split(path.sep).join("/")
+            : String(connection.target || "");
+    const presetArgs = openOcdFlashPresetArgs(openocdFlashPreset, targetRel);
     const cmsisDapTcp = normalizeCmsisDapTcp(connection.cmsisDapTcp);
     const resetConfig = normalizeResetConfig(connection.resetConfig);
     const verifiedBridgedTcp = Boolean(cmsisDapTcp) && isVerifiedBridgedTcp(connection, launch);
@@ -231,8 +244,15 @@ function buildOpenOcdConfigArgs(launch, transport = "auto", connection = {}) {
         ...(family === "cmsis-dap" && cmsisDapQuirk !== "auto" ? ["-c", `cmsis-dap quirk ${cmsisDapQuirk}`] : []),
         ...(serial ? ["-c", `adapter serial ${serial.includes(" ") ? JSON.stringify(serial) : serial}`] : []),
         ...(transport === "auto" ? [] : ["-c", `transport select ${transport}`]),
+        ...presetArgs,
         "-f",
         launch.targetPath,
+        ...(dapPowerDownOnExit
+            ? [
+                  "-c",
+                  "if {[llength [info commands dap]]} { foreach _ep_dap [dap names] { catch { $_ep_dap configure -power-down-on-exit } } }"
+              ]
+            : []),
         ...(verifiedBridgedTcp && resetConfig ? ["-c", `reset_config ${resetConfig}`] : []),
         ...(speed
             ? [
@@ -401,6 +421,16 @@ function resolveConfigFile(scriptsRoot, kind, config) {
     return resolved;
 }
 
+function resolveTargetFile(executable, root, target) {
+    try {
+        return resolveConfigFile(root, "target", target);
+    } catch (error) {
+        const moved = relocatedTarget(target);
+        if (error.code !== "OPENOCD_CONFIG_NOT_FOUND" || !moved || !isBundledOpenOcd(executable)) throw error;
+        return resolveConfigFile(root, "target", moved);
+    }
+}
+
 // OpenOCD looks up relative scripts in cwd first. Every launch path should use this result and run OpenOCD with
 // scriptsRoot as cwd, so target/, interface/ or mem_helper.tcl in the workspace cannot shadow the official scripts.
 function resolveOpenOcdLaunch(executable, probe, target, transport = "auto") {
@@ -421,13 +451,22 @@ function resolveOpenOcdLaunch(executable, probe, target, transport = "auto") {
             code: "OPENOCD_SCRIPTS_NOT_FOUND"
         });
     }
+    if (
+        transport !== "auto" &&
+        transport !== "jtag" &&
+        boardArch(target) === "riscv" &&
+        isBundledOpenOcd(resolvedExecutable)
+    )
+        throw Object.assign(new Error(`${target} requires JTAG. Select auto or jtag as the transport.`), {
+            code: "OPENOCD_TRANSPORT_INVALID"
+        });
     const canonicalRoot = fs.realpathSync(scriptsRoot);
     return {
         executable: resolvedExecutable,
         scriptsRoot: canonicalRoot,
         cwd: canonicalRoot,
         probePath: resolveConfigFile(canonicalRoot, "interface", probe),
-        targetPath: resolveConfigFile(canonicalRoot, "target", target)
+        targetPath: resolveTargetFile(resolvedExecutable, canonicalRoot, target)
     };
 }
 
@@ -485,6 +524,9 @@ module.exports = {
     isVerifiedBridgedTcp,
     isTcpPeekDrainContext,
     OPENOCD_RTOS_NAMES,
+    OPENOCD_FLASH_PRESETS,
+    normalizeOpenOcdFlashPreset,
+    openOcdFlashPresetArgs,
     buildOpenOcdConfigArgs,
     buildOpenOcdOneShotArgs,
     buildOpenOcdRtosArgs,
@@ -493,6 +535,7 @@ module.exports = {
     isSafeCfgPath,
     resolveExecutablePath,
     scriptsRootCandidates,
+    isBundledOpenOcd,
     openOcdEnvironment,
     matchesOpenOcdExecutable,
     findScriptsRoot,

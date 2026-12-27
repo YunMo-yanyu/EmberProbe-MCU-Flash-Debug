@@ -4,8 +4,35 @@ const assert = require("assert");
 const { scenario } = require("./helpers/scenario");
 const { render } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
+const { CLIENTS } = require("../src/services/mcpClientConfig");
+const { ICONS: MCP_CLIENT_ICONS } = require("../src/webview/sidebar/mcpClientIcons");
 
 const configured = { elf: "app.elf", debugger: "interface/stlink.cfg", mcu: "stm32f4x.cfg" };
+
+scenario("Sidebar badges and controls stay centred without nudging titles or clipping wrapped actions", () => {
+    const view = render(getModernWebviewContent(configured, "en"), {}, { keepStyles: true });
+    try {
+        const style = (selector) => view.window.getComputedStyle(view.document.querySelector(selector));
+        for (const label of [".config-title", ".build-version", ".config-card > summary > .tag"]) {
+            assert.strictEqual(style(label).transform, "none", label);
+        }
+        for (const button of [".action", "#langToggle", "#chipRead", ".config-card > summary > .tag"]) {
+            assert.strictEqual(style(button).alignItems, "center", button);
+            assert.strictEqual(style(button).justifyContent, "center", button);
+        }
+        assert.strictEqual(style(".attach-debug").height, "auto");
+        assert.strictEqual(style(".svd-config-row").flexWrap, "wrap");
+        for (const [input, action] of [
+            ["#varSearch", "#varUserOnly"],
+            ["#peripheralFilter", "#peripheralFormat"],
+            ["#rtosFilter", "#rtosRefresh"]
+        ]) {
+            assert.strictEqual(style(input).height, style(action).height, input);
+        }
+    } finally {
+        view.close();
+    }
+});
 
 scenario("Show installed CubeMX versions inline and mismatched requirements in the configuration notice", () => {
     for (const [state, versions] of [
@@ -467,7 +494,12 @@ try {
     const mcpMenu = doc.getElementById("mcpClientsSection");
     assert.strictEqual(mcpMenu.parentElement.closest("details"), agents);
     assert.strictEqual(mcpMenu.open, false);
-    assert.strictEqual(doc.getElementById("mcpClientList").closest("details"), mcpMenu);
+    const mcpList = doc.getElementById("mcpClientList");
+    assert.strictEqual(mcpList.closest("details"), mcpMenu);
+    const mcpListStyle = view.window.getComputedStyle(mcpList);
+    assert.strictEqual(mcpListStyle.overflowY, "auto");
+    assert.strictEqual(mcpListStyle.overflowX, "hidden");
+    assert.match(mcpListStyle.maxHeight, /220px/);
     const mcpLabel = doc.getElementById("mcpLabel");
     const checkMcpConnection = doc.getElementById("mcpCheckConnection");
     const mcpNotice = () => doc.querySelector('[data-notice-id="mcp-connection"]');
@@ -535,6 +567,16 @@ try {
         "one change runs at a time"
     );
     assert.strictEqual(config.open, false, "installing the MCP server needs no MCU configuration");
+    mcpList.scrollTop = 96;
+    view.send({
+        type: "mcpClients",
+        busy: "",
+        clients: [
+            { client: "copilot", state: "builtin", actions: [], files: [] },
+            { client: "claude", state: "installed", actions: ["uninstall"], files: ["/home/.claude.json"] }
+        ]
+    });
+    assert.strictEqual(mcpList.scrollTop, 96, "re-rendering client status keeps the list scroll position");
     view.send({ type: "mcpClients", clients: [], busy: "", error: "write failed" });
     assert.strictEqual(doc.getElementById("mcpClientError").textContent, "write failed");
     view.messages.length = 0;
@@ -703,4 +745,342 @@ scenario("Full-access switch uses confirmed host state and reports failure witho
         page.close();
     }
 });
+scenario("MCP client rows render monochrome theme-colored vector icons for every supported client", () => {
+    const allClients = ["copilot", ...CLIENTS];
+    for (const id of allClients) {
+        assert.ok(Object.hasOwn(MCP_CLIENT_ICONS, id), `missing vector icon definition for MCP client "${id}"`);
+    }
+    const page = render(getModernWebviewContent(configured, "en"), {}, { keepStyles: true });
+    try {
+        page.send({
+            type: "mcpClients",
+            busy: "",
+            clients: [
+                ...allClients.map((client, index) => ({
+                    client,
+                    state:
+                        client === "copilot"
+                            ? "builtin"
+                            : client === "json"
+                              ? "manual"
+                              : index % 4 === 1
+                                ? "installed"
+                                : index % 4 === 2
+                                  ? "outdated"
+                                  : index % 4 === 3
+                                    ? "invalid"
+                                    : "notInstalled",
+                    actions: client === "copilot" ? [] : [client === "json" ? "copy" : "install"],
+                    files: []
+                })),
+                { client: "unknownClient", state: "notInstalled", actions: ["install"], files: [] }
+            ]
+        });
+        for (const client of [...allClients, "unknownClient"]) {
+            const row = page.document.querySelector(`#mcpClientList [data-client="${client}"]`);
+            assert.ok(row, `row missing for ${client}`);
+            const svg = row.querySelector(":scope > svg.mcp-client-icon");
+            assert.ok(svg, `vector icon missing for ${client}`);
+            assert.strictEqual(svg.nextElementSibling?.className, "row-copy");
+            assert.strictEqual(svg.getAttribute("aria-hidden"), "true");
+            assert.ok(svg.getAttribute("viewBox"));
+            const paths = svg.querySelectorAll("path");
+            assert.ok(paths.length >= 1, `vector icon must contain path geometry for ${client}`);
+            for (const path of paths) assert.ok(path.getAttribute("d")?.trim().length > 5);
+            // Icons must inherit extension theme colors rather than embedding official brand colors.
+            assert.strictEqual(svg.getAttribute("fill"), "currentColor");
+            assert.strictEqual(
+                /#[0-9a-f]{3,8}|rgb\(|hsl\(|url\(|fill=|stroke=|style=/i.test(svg.innerHTML),
+                false,
+                `icon markup for ${client} must not embed hardcoded brand colors`
+            );
+            const iconStyle = page.window.getComputedStyle(svg);
+            assert.strictEqual(iconStyle.width, "14px");
+            assert.strictEqual(iconStyle.height, "14px");
+            assert.strictEqual(row.querySelector(".mcp-client-name")?.id, `mcpClient-${client}`);
+            const button = row.querySelector("button");
+            if (button) assert.strictEqual(button.getAttribute("aria-describedby"), `mcpClient-${client}`);
+        }
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+
+scenario(
+    "Deployment status distinguishes pending, missing and overlapping profiles without relabeling the selector",
+    () => {
+        const page = render(getModernWebviewContent(configured, "zh"));
+        try {
+            const block = page.document.getElementById("bootloaderBlock");
+            const bar = page.document.getElementById("deploymentBar");
+            const profiles = ["internal-app", "internal-app-2"].map((id) => ({
+                id,
+                name: "片内 Bootloader + 应用",
+                mode: "internal",
+                hasBootloader: true,
+                appFile: "app.elf"
+            }));
+            const pending = {
+                type: "deploymentState",
+                trustedWorkspace: true,
+                enabled: true,
+                activeProfileId: "",
+                activeMode: "external",
+                profiles
+            };
+            page.send(pending);
+            assert.strictEqual(block.querySelector("#deploymentEnabledToggle").getAttribute("aria-checked"), "true");
+            assert.ok(block.querySelector('[data-dep-action="wizardExternal"]'));
+            const flash = page.document.getElementById("noticeFlash");
+            assert.match(flash.querySelector('[data-notice-id="deployment-state"]').textContent, /已阻止烧录/);
+            assert.doesNotMatch(block.textContent, /已阻止烧录/);
+            page.send({ ...pending, error: "方案已删除" });
+            block.querySelector('[data-dep-action="pickProfile"]').click();
+            assert.deepStrictEqual(page.messages.at(-1), { type: "deploymentAction", action: "pickProfile" });
+            const range = "0x08000000–0x080050EF";
+            const overlapping = {
+                ...pending,
+                activeProfileId: "internal-app",
+                activeMode: "internal",
+                storageBars: [{ kind: "internal", overflow: true, bootOverlap: range }]
+            };
+            page.send(overlapping);
+            page.send(overlapping);
+            assert.ok(bar.classList.contains("is-err"));
+            assert.doesNotMatch(bar.textContent, /地址重叠|已保护/);
+            assert.strictEqual(block.querySelector('[role="alert"]'), null);
+            const card = () => flash.querySelector('[data-notice-id="deployment-overlap"]');
+            assert.strictEqual(flash.hidden, false);
+            assert.strictEqual(flash.childElementCount, 1);
+            assert.ok(card().matches('.notice.notice--error[role="alert"]'));
+            assert.match(card().querySelector(".notice-title").textContent, /地址重叠/);
+            assert.ok(card().querySelector(".notice-text").textContent.includes(range));
+            assert.match(card().textContent, /链接脚本/);
+            page.send({ type: "setLang", lang: "en" });
+            assert.match(card().textContent, /Bootloader address overlap/);
+            assert.ok(card().textContent.includes(range));
+            page.send({ type: "setLang", lang: "zh" });
+            page.send({
+                type: "notice",
+                area: "flash",
+                id: "mcu-vscode.download",
+                notice: { level: "info", busy: true }
+            });
+            page.send({
+                type: "notice",
+                area: "flash",
+                id: "mcu-vscode.download",
+                notice: {
+                    level: "error",
+                    error: { key: "deployment.bootProtected", diagnostic: { message: "app.elf" } }
+                }
+            });
+            assert.strictEqual(flash.childElementCount, 1);
+            assert.match(card().querySelector(".notice-diagnostic").textContent, /app.elf/);
+            const picker = block.querySelector("#deploymentProfileSelect");
+            assert.deepStrictEqual(
+                Array.from(picker.options, (o) => [o.value, o.text]),
+                profiles.map((p) => [p.id, p.name])
+            );
+            picker.selectedIndex = 1;
+            picker.dispatchEvent(new page.window.Event("change"));
+            assert.deepStrictEqual(page.messages.at(-1), {
+                type: "deploymentSelectProfile",
+                profileId: "internal-app-2"
+            });
+            page.send({ type: "notice", area: "flash", id: "other", notice: { level: "warning", message: "other" } });
+            page.send({
+                ...overlapping,
+                activeProfileId: "internal-app-2",
+                storageBars: [{ kind: "internal", overflow: true }]
+            });
+            assert.strictEqual(card(), null);
+            assert.ok(flash.querySelector('[data-notice-id="other"]'));
+            page.send({ type: "noticeClear", area: "flash", id: "other" });
+            page.send(overlapping);
+            page.send({ ...pending, enabled: false });
+            assert.strictEqual(flash.hidden, true);
+            assert.strictEqual(block.querySelector("#deploymentEnabledToggle").getAttribute("aria-checked"), "false");
+            assert.strictEqual(bar.hidden, true);
+            page.assertHealthy();
+        } finally {
+            page.close();
+        }
+    }
+);
+
+scenario("Deployment scopes and shared notice actions follow the selected application and one-shot switch", () => {
+    const page = render(getModernWebviewContent(configured, "zh"));
+    try {
+        const block = page.document.getElementById("bootloaderBlock");
+        const flash = page.document.getElementById("noticeFlash");
+        const status = () => page.document.querySelector("#deploymentBar .deployment-bar-state").textContent;
+        const update = (profile = {}, state = {}) =>
+            page.send({
+                type: "deploymentState",
+                enabled: true,
+                activeProfileId: "a",
+                profiles: [
+                    { id: "a", mode: "internal", name: "A", appFile: "app.bin", hasBootloaderFile: true, ...profile }
+                ],
+                ...state
+            });
+        update();
+        assert.strictEqual(block.querySelector('[data-dep-mode="internal"]').textContent, "片内应用");
+        assert.strictEqual(block.querySelector('[data-dep-mode="external"]').textContent, "片外应用");
+        assert.strictEqual(status(), "仅烧录 APP");
+        update({ extraImageCount: 2 });
+        assert.strictEqual(status(), "烧录 APP + 2 个镜像");
+        update({ mode: "external", loaderTrusted: true });
+        assert.strictEqual(status(), "仅烧录片外 APP");
+        update({ mode: "external", loaderError: "加载器校验失败" });
+        assert.match(flash.textContent, /加载器校验失败/);
+        assert.doesNotMatch(block.textContent, /加载器校验失败/);
+        const partitionIssue = { key: "deployment.singleSector", params: { item: "STM32H750VB" } };
+        update({}, { storageBars: [{ kind: "internal", partitionIssue }] });
+        assert.strictEqual(flash.childElementCount, 1);
+        assert.match(flash.textContent, /只有一个擦除扇区/);
+        update({}, { storageBars: [{ kind: "internal", partitionIssue, bootOverlap: "0x08000000–0x0800001F" }] });
+        assert.strictEqual(flash.childElementCount, 1);
+        assert.match(flash.textContent, /0x08000000–0x0800001F.*只有一个擦除扇区/);
+        update({}, { storageBars: [{ kind: "internal", partitionIssue }] });
+        assert.strictEqual(status(), "请检查配置");
+        page.send({
+            type: "notice",
+            area: "flash",
+            id: "deployment",
+            notice: { level: "error", error: { ...partitionIssue, diagnostic: { message: "sector" } } }
+        });
+        assert.strictEqual(flash.childElementCount, 1);
+        assert.match(flash.querySelector(".notice-diagnostic").textContent, /sector/);
+        update({}, { includeBootloader: true });
+        assert.strictEqual(status(), "烧录全部镜像");
+        assert.strictEqual(flash.hidden, true);
+        page.send({
+            type: "backendStatus",
+            backend: "probe-rs",
+            capabilities: { flashDeployment: { state: "unsupported", action: "switchToOpenOcd" } }
+        });
+        flash.querySelector('[data-notice-id="deployment-backend"] .notice-action').click();
+        assert.deepStrictEqual(page.messages.at(-1), { type: "executeCommand", cmd: "mcu-vscode.switchToOpenOcd" });
+        page.send({ type: "deploymentState", enabled: false, profiles: [] });
+        assert.strictEqual(flash.hidden, true);
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+
+scenario("Bootloader experimental tag stays beside the title across state and language changes", () => {
+    const page = render(getModernWebviewContent(configured, "zh"));
+    try {
+        const tag = () => page.document.querySelector("#bootloaderBlockTitle + .tag")?.textContent;
+        assert.strictEqual(tag(), "实验性");
+        page.send({ type: "deploymentState", enabled: true, trustedWorkspace: true, profiles: [] });
+        assert.strictEqual(tag(), "实验性");
+        assert.ok(page.document.querySelector("#bootloaderBlockTitle + .tag + #deploymentEnabledToggle"));
+        page.send({ type: "setLang", lang: "en" });
+        assert.strictEqual(tag(), "Experimental");
+        page.send({ type: "deploymentState", trustedWorkspace: false, profiles: [] });
+        assert.strictEqual(tag(), "Experimental");
+        assert.strictEqual(page.document.getElementById("deploymentEnabledToggle"), null);
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+
+scenario("Bootloader multi-image controls live under Flash -> Other and drive the active status bar", () => {
+    const page = render(getModernWebviewContent(configured, "zh"), {}, { keepStyles: true });
+    try {
+        const block = page.document.getElementById("bootloaderBlock");
+        const bar = page.document.getElementById("deploymentBar");
+        const other = page.document.getElementById("memoryAnalysisSection");
+        assert.ok(block && bar && other);
+        assert.strictEqual(block.parentElement, other);
+        assert.strictEqual(block.nextElementSibling?.id, "memoryUsageBlock");
+        assert.strictEqual(page.document.querySelector("#otherConfig #bootloaderBlock"), null);
+        assert.strictEqual(bar.hidden, true);
+
+        page.send({
+            type: "deploymentState",
+            trustedWorkspace: true,
+            hasConfig: true,
+            configFile: ".vscode/emberprobe.json",
+            error: "",
+            activeProfileId: "ext-qspi",
+            includeBootloader: false,
+            debugStrategy: "deployThenReset",
+            candidateLoaders: 1,
+            profiles: [
+                {
+                    id: "ext-qspi",
+                    name: "W25Q128 QSPI",
+                    mode: "external",
+                    hasBootloader: true,
+                    hasBootloaderFile: true,
+                    bootloaderRange: "0x08000000–0x0801FFFF (128 KiB)",
+                    appFile: "build/app.elf",
+                    loaderFile: "loaders/w25q128.stldr",
+                    loaderName: "W25Q128_H750",
+                    loaderRange: "0x90000000–0x90FFFFFF (16 MiB)",
+                    loaderTrusted: false,
+                    loaderError: "",
+                    loaderSha256Short: "12345678"
+                }
+            ]
+        });
+        assert.strictEqual(bar.hidden, false);
+        assert.ok(bar.classList.contains("is-warn"));
+        assert.ok(bar.textContent.includes("W25Q128 QSPI"));
+        assert.strictEqual(block.querySelector("#deploymentEnabledToggle")?.getAttribute("aria-checked"), "true");
+        assert.ok(block.querySelector(".dep-usage-bar"));
+        assert.ok(block.querySelector('[data-dep-action="trustLoader"]'));
+
+        block.querySelector('[data-dep-action="trustLoader"]').click();
+        assert.deepStrictEqual(page.messages.at(-1), { type: "deploymentAction", action: "trustLoader" });
+
+        block.querySelector("#deploymentIncludeBootloader").click();
+        assert.deepStrictEqual(page.messages.at(-1), { type: "deploymentSetIncludeBootloader", enabled: true });
+
+        block.querySelector('[data-dep-mode="internal"]').click();
+        assert.deepStrictEqual(page.messages.at(-1), { type: "deploymentSelectMode", mode: "internal" });
+
+        block.querySelector('[data-dep-strategy="ramDirectLoad"]').click();
+        assert.deepStrictEqual(page.messages.at(-1), {
+            type: "deploymentSetDebugStrategy",
+            strategy: "ramDirectLoad"
+        });
+
+        bar.querySelector("#deploymentBarExit").click();
+        assert.deepStrictEqual(page.messages.at(-1), { type: "deploymentSetEnabled", enabled: false });
+
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+
+scenario("Sidebar toolbar renders a transparent theme-colored SVG logo", () => {
+    const page = render(getModernWebviewContent(configured, "zh"), {}, { keepStyles: true });
+    try {
+        const mark = page.document.querySelector(".toolbar .mark");
+        assert.ok(mark, "toolbar mark exists");
+        assert.strictEqual(mark.textContent.trim(), "");
+        const svg = mark.querySelector("svg");
+        assert.ok(svg, "toolbar mark renders inline SVG");
+        assert.strictEqual(svg.getAttribute("aria-hidden"), "true");
+        assert.match(svg.outerHTML, /currentColor/);
+        assert.doesNotMatch(svg.outerHTML, /#[0-9a-fA-F]{3,6}|rgb\(/);
+        const styles = page.document.querySelector("style")?.textContent || "";
+        const markRule = styles.match(/\.mark\{[^}]+\}/)?.[0] || "";
+        assert.ok(markRule.includes("background:transparent"), `mark uses transparent background: ${markRule}`);
+        assert.ok(markRule.includes("color:inherit"), `mark inherits theme color: ${markRule}`);
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+
 console.log("Sidebar layout: peer MCU/Agent cards, confirmed permissions and shared flash notices");

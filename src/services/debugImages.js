@@ -21,6 +21,7 @@ const {
     writeSegmentElf
 } = require("./flashImageBounds");
 const { debugDownloadTimeoutMs } = require("./debugLifecycle");
+const { deploymentError } = require("../deployment/schema");
 const { inspectElf, MAX_ELF_BYTES } = require("../elfFile");
 const { normalizeFileIdentity } = require("../fileIdentity");
 
@@ -52,7 +53,7 @@ function address(value, signed = false) {
     const negative = String(value).startsWith("-");
     const number = BigInt(negative ? String(value).slice(1) : String(value)) * (negative ? -1n : 1n);
     if (number > 0xffffffffn || number < (signed ? -0xffffffffn : 0n))
-        throw new Error("Image address is outside ARM32 range");
+        throw new Error("Image address is outside 32-bit range");
     return number < 0n ? `-0x${(-number).toString(16)}` : `0x${number.toString(16)}`;
 }
 function imageFile(value, cwd) {
@@ -126,7 +127,7 @@ function normalizeDebugImages(config, cwd = config.cwd || process.cwd()) {
                 if (item.format !== "bin" && item.address !== undefined)
                     throw new Error("Use offset for ELF/HEX; their base addresses come from the file");
                 if (item.format === "bin" && BigInt(item.address) + BigInt(fs.statSync(item.file).size) > 0x100000000n)
-                    throw new Error("BIN load image exceeds the ARM32 address range");
+                    throw new Error("BIN load image exceeds the 32-bit address range");
                 validateLoadImage(item);
             }
             return item;
@@ -320,6 +321,8 @@ class DebugImages {
         // Hooks can select a different executable through GDB commands or sourced scripts.
         const executable = config.preLaunchCommands?.length ? await this.selectedExecutable() : configured;
         const customExecutable = normalizeFileIdentity(executable) !== normalizeFileIdentity(configured);
+        if (config.__emberprobeRamImage && (!executable || customExecutable))
+            throw deploymentError("deployment.changed");
         if (!executable && config.__emberprobeFlashBounds === true)
             throw debugError("elfRequired", "A valid ELF executable is required");
         const result = executable
@@ -338,8 +341,8 @@ class DebugImages {
             format === "elf" ? inspectExecutableHeader(file, stamp) : undefined
         );
         const snapshotNeeded = headers.map((header, index) => {
-            if (guarded) return true;
-            if (!header?.armElf32) return false;
+            if (guarded || config.__emberprobeRamImage) return true;
+            if (!header?.supportedElf32) return false;
             // Only the load plan needs inspection for a large ordinary ELF. Its non-loadable
             // sections are GDB's concern and do not count against the segment payload budget.
             return (
@@ -363,6 +366,24 @@ class DebugImages {
                     const snapshot = await inspectElf(image.file, { snapshot: file });
                     if (executable) assertExecutableStamp(snapshot, headers[index]);
                     plan = elfLoadPlan(file, image.offset);
+                    const ram = config.__emberprobeRamImage;
+                    if (ram) {
+                        if (snapshot.sha256 !== ram.sha256) throw deploymentError("deployment.changed");
+                        const ranges = elfLoadPlanRanges(plan);
+                        const loaded = (address, size) => ranges.some(([a, b]) => a <= address && b >= address + size);
+                        if (
+                            !loaded(ram.address, 8) ||
+                            !loaded(ram.reset, 2) ||
+                            ranges.some(
+                                ([a, b]) =>
+                                    a < 0x20000000 ||
+                                    b > 0x40000000 ||
+                                    b <= a ||
+                                    !plan.segments.some((seg) => a >= seg.loadAddr && b <= seg.loadAddr + seg.size)
+                            )
+                        )
+                            throw deploymentError("deployment.ramImage");
+                    }
                 } else {
                     // The inclusive limit captures at most one extra byte to detect a growing file.
                     await pipeline(

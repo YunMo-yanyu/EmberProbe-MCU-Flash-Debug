@@ -14,9 +14,26 @@ function loadWebviewAsset(area, name) {
     if (cache.has(key)) return cache.get(key);
     const file = path.join(WEBVIEW_ROOT, area, name);
     if (!fs.existsSync(file)) throw new Error(`Missing webview asset: ${key}`);
-    const content = (name === "renderer.js" ? loadRendererPrelude(area) : "") + fs.readFileSync(file, "utf8");
+    let content = (name === "renderer.js" ? loadRendererPrelude(area) : "") + fs.readFileSync(file, "utf8");
+    // Styles are relocated to per-panel storage. Keep the fonts local to the cached stylesheet
+    // so that VS Code, JCEF and the standalone mockup need no extra resource roots.
+    if (name === "typography.css") {
+        content = content.replace(/url\(fonts\/([a-z-]+\.woff2)\)/g, (_, font) => {
+            const data = fs.readFileSync(path.join(WEBVIEW_ROOT, "fonts", font), "base64");
+            return `url(data:font/woff2;base64,${data})`;
+        });
+    }
     cache.set(key, content);
     return content;
+}
+
+function loadWebviewStyles(area) {
+    const shared = area === "rttPanel" ? [] : ["notice.css", "rangeInput.css"];
+    return [
+        loadWebviewAsset("", "typography.css"),
+        ...shared.map((name) => loadWebviewAsset("", name)),
+        loadWebviewAsset(area, "app.css")
+    ].join("\n");
 }
 
 const SHARED_PRELUDE = [
@@ -37,32 +54,44 @@ const PAGE_PRELUDE = {
         "chipView.js",
         "probeCard.js",
         "memoryView.js",
+        "bootloaderView.js",
         "openocdCard.js",
         "peripherals.js",
         "rtt.js",
         "rtos.js",
         "watchWrites.js",
         "writeList.js",
+        "mcpClientIcons.js",
         "agentControls.js",
         "dataBreakpoints.js",
         "easterEgg.js"
     ],
-    rttPanel: ["ansi.js"],
+    rttPanel: ["links.js", "terminalEngine.js", "searchBar.js"],
     liveWatch: [
         "seriesStyles.js",
         "analysisState.js",
         "chartInspection.js",
         "seriesGain.js",
+        "chartPrimitives.js",
         "chartViewportController.js",
         "chartHistoryViewport.js",
         "chartControls.js",
         "chartTransport.js",
+        "fftKernel.js",
+        "fftEngine.js",
+        "fftAnalysis.js",
+        "fftCsv.js",
+        "fftChart.js",
+        "fftHud.js",
+        "fftController.js",
         "backgroundIcon.js",
         "backgroundIconController.js",
         "chart.js",
         "samplingRateMotion.js",
         "samplingSpeedControl.js",
         "panelLayout.js",
+        "frequencyControl.js",
+        "importDialog.js",
         "exportDialog.js",
         "variableEntry.js"
     ]
@@ -81,4 +110,4 @@ function loadRendererPrelude(area) {
             .join("\n") + "\n"
     );
 }
-module.exports = { WEBVIEW_ROOT, loadWebviewAsset, rendererPrelude };
+module.exports = { WEBVIEW_ROOT, loadWebviewAsset, loadWebviewStyles, rendererPrelude };

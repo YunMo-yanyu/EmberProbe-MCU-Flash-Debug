@@ -58,9 +58,15 @@ Agent 访问按工作区开启，工作区必须受信任。在侧栏“Agent �
 - ELF 与已烧录固件不一致时，修改变量仍要确认。
 - MCP 客户端自己的工具审批继续生效。
 
+### 离线预览部署
+
+在受信任的工作区，可以让 Agent 用 `deployment_plan` 预览多镜像方案。省略方案 ID 时使用当前选择，也可以指定另一个 ID 单独预览。默认范围包含应用和附加镜像，选择全部时还会包含已配置的 Bootloader 镜像。预览列出文件摘要、加载范围、保护区和片外擦除范围，不切换方案、不连接探针，也不会授权烧录。实际芯片的容量和扇区仍由烧录后端检查。
+
 ### 固件一致性
 
 Agent 读取、采样和写入时，结果会报告目标固件是否与配置的 ELF 一致：`match`、`mismatch` 或 `unknown`。其他工具烧录的固件观察不到，所以 `unknown` 和旧记录都只能作为参考。
+
+多镜像托管调试暂停后，可用 `debug_status` 查看本次暂停的运行固件比对结果。比对未完成或读取不完整时显示 `unknown`。运行字节不匹配或尚未确认时，Agent 写变量需要单次确认。
 
 ### 选择调试器
 
@@ -110,17 +116,27 @@ EmberProbe 随扩展提供 MCP 服务器，让支持 MCP 的 Agent 客户端直�
 
 ### 支持的客户端
 
-| 客户端                 | 配置位置                                                                         |
-| ---------------------- | -------------------------------------------------------------------------------- |
-| Claude Code            | `~/.claude.json`，支持 `CLAUDE_CONFIG_DIR`                                       |
-| Codex                  | `$CODEX_HOME/config.toml`，默认 `~/.codex/config.toml`                           |
-| Gemini CLI             | `~/.gemini/settings.json`                                                        |
-| OpenCode               | `opencode.jsonc` 或 `opencode.json`，遵循 `OPENCODE_CONFIG` 和 `XDG_CONFIG_HOME` |
-| Cursor                 | 自动注册，或使用安装链接                                                         |
-| Antigravity            | `~/.gemini/config/mcp_config.json`                                               |
-| DeepSeek Harness (DSH) | `$DSH_HOME/profiles/<profile>/cordis.patch.yml`，默认 `~/.dsh`                   |
-| WorkBuddy              | `~/.workbuddy/mcp.json`，已有 `.mcp.json` 时优先使用，支持 `WORKBUDDY_CONFIG_DIR` |
-| 其他客户端             | 复制通用 JSON，自行合并                                                          |
+| 客户端                 | 配置位置                                                                                                         |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Claude Code            | `~/.claude.json`，支持 `CLAUDE_CONFIG_DIR`                                                                       |
+| Codex                  | `$CODEX_HOME/config.toml`，默认 `~/.codex/config.toml`                                                           |
+| Gemini CLI             | `~/.gemini/settings.json`                                                                                        |
+| Grok Build             | `~/.grok/config.toml`                                                                                            |
+| OpenCode               | `opencode.jsonc` 或 `opencode.json`，遵循 `OPENCODE_CONFIG` 和 `XDG_CONFIG_HOME`                                 |
+| Cursor                 | 自动注册，或使用安装链接                                                                                         |
+| Antigravity            | `~/.gemini/config/mcp_config.json`                                                                               |
+| GitHub Copilot CLI     | `$COPILOT_HOME/mcp-config.json`，默认 `~/.copilot/mcp-config.json`                                               |
+| DeepSeek Harness (DSH) | `$DSH_HOME/profiles/<profile>/cordis.patch.yml`，默认 `~/.dsh`                                                   |
+| Kimi Code              | `$KIMI_CODE_HOME/mcp.json`，默认 `~/.kimi-code/mcp.json`                                                         |
+| MiniMax Code           | `~/.minimax/mcp.json`，支持 `MINIMAX_DATA_DIR` / `MAVIS_DATA_DIR`                                                |
+| WorkBuddy              | `~/.workbuddy/mcp.json`（及国际版 `~/.workbuddy-ai/mcp.json`），支持 `WORKBUDDY_CONFIG_DIR` / `WORKBUDDY_AI_CONFIG_DIR` |
+| CodeBuddy CLI          | `~/.codebuddy/.mcp.json`（已有 `mcp.json` 或 `~/.codebuddy.json` 时沿用），支持 `CODEBUDDY_CONFIG_DIR`          |
+| Hermes Agent           | `~/.hermes/config.yaml`（Windows 为 `%LOCALAPPDATA%\hermes\config.yaml`），支持 `HERMES_HOME`                    |
+| Pi                     | `~/.pi/agent/mcp.json`，支持 `PI_CODING_AGENT_DIR`                                                               |
+| Oh My Pi               | `~/.omp/agent/mcp.json`，支持 `OMP_PROFILE` / `PI_PROFILE`、`PI_CONFIG_DIR` 和 `PI_CODING_AGENT_DIR`             |
+| ZCode                  | `~/.zcode/cli/config.json`                                                                                       |
+| Qoder CLI              | `~/.qoder/settings.json` 或国内版 `~/.qoder-cn/settings.json`，支持 `QODER_CONFIG_DIR` / `QODERCN_CONFIG_DIR`    |
+| 其他客户端             | 复制通用 JSON，自行合并                                                                                          |
 
 也可以运行命令 `EmberProbe: 安装 MCP 服务器到客户端`，在对话框中预览配置，或使用客户端 CLI、复制配置。
 

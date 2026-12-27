@@ -33,6 +33,8 @@ function hostEnvironment() {
         EmberProbeSidebarData: sidebarData,
         EmberProbeLiveWatchData: liveData,
         EmberProbeMockCsv: mockCsv,
+        EmberProbeFftCsv: require("../src/webview/liveWatch/fftCsv"),
+        EmberProbeFftEngine: require("../src/webview/liveWatch/fftEngine"),
         EmberProbeMockHistory: require("../src/services/chartHistoryStore"),
         EmberProbeMockStrings: STRINGS,
         addEventListener: (_type, handler) => listeners.add(handler),
@@ -97,7 +99,7 @@ function hostEnvironment() {
             messages,
             contentWindow: {
                 postMessage(message) {
-                    const copy = JSON.parse(JSON.stringify(message));
+                    const copy = structuredClone(message);
                     messages.push(copy);
                     if (onSend) onSend(copy);
                 }
@@ -531,16 +533,20 @@ function testRttRawModeAndLog() {
         assert.match(snapshot.channels[1].text, /74 72 61 63 65/);
         assert.equal(snapshot.channels[1].hasInput, true, "up 1 may use down 0");
         view.document.querySelector('#tabs [data-channel="1"]').click();
-        view.document
-            .getElementById("output")
-            .dispatchEvent(new view.window.KeyboardEvent("keydown", { key: "v", bubbles: true, cancelable: true }));
+        view.window
+            .eval("state")
+            .channels.get(1)
+            .terminal.pane.querySelector(".xterm-helper-textarea")
+            .dispatchEvent(
+                new view.window.KeyboardEvent("keydown", { key: "v", keyCode: 86, bubbles: true, cancelable: true })
+            );
         const keystroke = view.messages.findLast((message) => message.type === "rttSendRaw");
         assert.equal(keystroke.channel, 1);
         env.deliver(panel, keystroke);
-        env.deliver(panel, { type: "rttSendRaw", channel: 1, data: "ersion\r" });
+        env.deliver(panel, { ...keystroke, data: "ersion\r" });
         env.advance(40);
         assert.match(latest(panel, "rttOutput").text, /gcc 13\.3\.1/);
-        env.deliver(panel, { type: "rttSendRaw", channel: 1, data: "a".repeat(64) });
+        env.deliver(panel, { ...keystroke, data: "a".repeat(64) });
         assert.equal(latest(panel, "rttInputProblem").channel, 1);
         send("rttSaveLog");
         assert.ok(files.some(([name, contents]) => name.endsWith(".bin.1") && contents.length === 64));
@@ -601,7 +607,7 @@ function testDebugCoreSelection() {
     }
 }
 
-function testRttWithRenderers() {
+async function testRttWithRenderers() {
     const env = hostEnvironment();
     const sidebarView = render(getModernWebviewContent({ elf: "Demo.elf" }, "zh"));
     const panelView = render(getRttPanelContent("zh"));
@@ -628,7 +634,13 @@ function testRttWithRenderers() {
     const panelAt = { at: 0 };
     const doc = sidebarView.document;
     const panelDoc = panelView.document;
-    const lines = () => panelDoc.getElementById("lines").textContent;
+    const lines = async () => {
+        const panelState = panelView.window.eval("state");
+        const ch = panelState.channels.get(panelState.selected);
+        if (!ch) return "";
+        await ch.terminal.flush();
+        return ch.terminal.getText();
+    };
     try {
         env.deliver(sidebar, { type: "initCheck" });
         pump(env, panel, panelView, panelAt);
@@ -661,10 +673,10 @@ function testRttWithRenderers() {
             events.some((event) => event.action === "rttReveal"),
             "the panel comes forward on start"
         );
-        assert.ok(lines().includes("EmberProbe Demo"), "the firmware's banner reaches the panel");
+        assert.ok((await lines()).includes("EmberProbe Demo"), "the firmware's banner reaches the panel");
         assert.equal(panelDoc.getElementById("tabs").hidden, true, "one channel shows no tabs");
         env.advance(1000);
-        assert.match(lines(), /ctrl: rpm=\d+ target=\d+ temp=/);
+        assert.match(await lines(), /ctrl: rpm=\d+ target=\d+ temp=/);
         const buffer = latest(sidebar, "rttStatus").buffers[0];
         assert.ok(buffer.receivedBytes > 0 && buffer.rateBytesPerSecond > 0, "the card's counters move");
         assert.ok(doc.querySelector("#rttChannels .rtt-ch-metrics").textContent.includes("48/1024 B"));
@@ -677,9 +689,9 @@ function testRttWithRenderers() {
         panelDoc.getElementById("inputRow").dispatchEvent(new panelView.window.Event("submit", { cancelable: true }));
         pump(env, panel, panelView, panelAt);
         assert.equal(latest(panel, "rttSendResult").ok, true);
-        assert.ok(lines().includes("> rpm 1200"));
+        assert.ok((await lines()).includes("> rpm 1200"));
         env.advance(40);
-        assert.ok(lines().includes("target rpm = 1200"));
+        assert.ok((await lines()).includes("target rpm = 1200"));
         assert.equal(simulator.scalarSamples(["g_target_rpm"], 1)[0].value, 1200);
         input.value = "x".repeat(80);
         panelDoc.getElementById("inputRow").dispatchEvent(new panelView.window.Event("submit", { cancelable: true }));
@@ -710,7 +722,7 @@ function testRttWithRenderers() {
         );
         assert.equal(panelDoc.getElementById("tabs").hidden, false);
         assert.equal(panelDoc.querySelectorAll("#tabs .tab").length, 2);
-        assert.ok(lines().includes(STRINGS.zh["rtt.termStopped"]), "the restart is visible in the transcript");
+        assert.ok((await lines()).includes(STRINGS.zh["rtt.termStopped"]), "the restart is visible in the transcript");
 
         // Typed channel numbers come from an input box; an empty set is refused with the extension's notice.
         doc.getElementById("rttChannelPick").click();
@@ -745,15 +757,15 @@ function testRttWithRenderers() {
         doc.getElementById("rttTimestamps").click();
         pump(env, sidebar, sidebarView, sidebarAt);
         env.advance(1000);
-        assert.match(lines(), /\[\d\d:\d\d:\d\d\.\d{3}\] \[I\] ctrl:/);
+        assert.match(await lines(), /\[\d\d:\d\d:\d\d\.\d{3}\] \[I\] ctrl:/);
 
         // A halted target prints nothing.
         host.startDebug("attach");
         env.advance(2200);
         host.setTargetState("halted", { notify: false, line: 90 });
-        const halted = lines();
+        const halted = await lines();
         env.advance(3000);
-        assert.equal(lines(), halted);
+        assert.equal(await lines(), halted);
         host.setTargetState("running", { notify: false, ended: true });
 
         // Stop marks each channel; a reload gets the scrollback back, a clear does not.
@@ -1307,6 +1319,9 @@ let cachedShellBundle = null;
 function shellBundle() {
     if (cachedShellBundle) return cachedShellBundle;
     const assets = {
+        "fft-engine.js": ["fftKernel", "fftEngine", "fftAnalysis", "fftCsv"]
+            .map((name) => fs.readFileSync(path.join(mockup, "../src/webview/liveWatch/" + name + ".js"), "utf8"))
+            .join("\n"),
         "csv.js": mockCsv.browserSource(),
         "rtt-formatter.js": mockRtt.browserSource(),
         "mcp-catalog.js": mockMcp.browserSource()
@@ -1793,8 +1808,10 @@ async function testShellRttAndDataBreakpoints() {
         await clock.advance(500);
         assert.equal(doc.getElementById("rttPanelTab").hidden, false);
         assert.ok(doc.querySelector('[data-panel-pane="rtt"]').classList.contains("active"));
+        assert.equal(doc.getElementById("rttFind").hidden, false);
         assert.equal(doc.getElementById("rttClear").hidden, false);
         doc.querySelector('[data-panel="terminal"]').click();
+        assert.equal(doc.getElementById("rttFind").hidden, true);
         assert.equal(doc.getElementById("rttClear").hidden, true);
         fromSidebar({ type: "executeCommand", cmd: "mcu-vscode.stopRtt" });
         assert.equal(doc.getElementById("rttPanelTab").hidden, false, "the tab stays once shown");
@@ -1965,6 +1982,50 @@ async function testServer() {
 }
 
 (async () => {
+    await scenario("Mock FFT uses latest samples, limits curves and validates viewport requests", () => {
+        const env = hostEnvironment();
+        const frame = env.frame();
+        const host = env.root.EmberProbeLiveWatchHost.create(frame, {});
+        try {
+            env.deliver(frame, { type: "start", items: [sidebarData.watchItem("g_motor_rpm")], frequencyHz: 30 });
+            env.advance(1200);
+            const request = {
+                type: "chartFft",
+                historyRevision: 0,
+                requestId: 1,
+                names: ["g_motor_rpm", ...Array.from({ length: 8 }, (_, i) => "other" + i)],
+                options: { sourceMode: "latest" }
+            };
+            env.deliver(frame, request);
+            const result = latest(frame, "chartFftResult");
+            assert.equal(result.series[0].status, "ok");
+            assert.equal(result.droppedSeriesCount, 1);
+            assert(result.seriesLimitReached);
+            const snapshot = env.root.EmberProbeFftCsv.snapshot(
+                result.series,
+                "g_motor_rpm",
+                { peakHoldMode: "off", yMode: "db" },
+                { displayName: (name) => name, getGain: () => 1 }
+            );
+            env.deliver(frame, {
+                type: "exportCsv",
+                spectrum: { ...snapshot, parameters: false },
+                fileName: "fft.csv"
+            });
+            assert.equal(env.downloadNames.at(-1), "fft.csv");
+            assert(env.downloads.at(-1).startsWith("\uFEFFFrequency_Hz,g_motor_rpm_dB\r\n"));
+            env.deliver(frame, { ...request, names: 42 });
+            assert.equal(latest(frame, "chartFftResult").series.length, 0);
+            env.deliver(frame, { ...request, options: { sourceMode: "viewport" }, range: { min: -10, max: -1 } });
+            assert.equal(latest(frame, "chartFftResult").series[0].status, "noData");
+            for (const options of [{ sourceMode: "viewport" }, { fftSize: 99 }]) {
+                env.deliver(frame, { ...request, requestId: 2, options });
+                assert(latest(frame, "chartFftResult").error);
+            }
+        } finally {
+            host.destroy();
+        }
+    });
     scenario("website language and theme parameters are optional and validated", () => {
         for (const [query, lang, theme] of [
             ["", "zh-CN", "light"],
@@ -2004,7 +2065,7 @@ async function testServer() {
     testDownloadRun();
     testDebugLatency();
     testDebugBusyBridge();
-    testRttWithRenderers();
+    await testRttWithRenderers();
     testRttRawModeAndLog();
     await testDataBreakpointsWithRenderer();
     await testShell();

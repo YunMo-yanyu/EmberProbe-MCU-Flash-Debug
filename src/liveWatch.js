@@ -6,7 +6,7 @@ const net = require("net");
 const { isDeepStrictEqual } = require("util");
 const { isSafeCfg, diagnoseOpenOcdFailure } = require("./openocdRunner");
 const { clampInteger } = require("./validation");
-const { clampSamplingIntervalMs } = require("./samplingFrequency");
+const { OPENOCD_SAMPLING_LIMITS, clampIntervalForLimits } = require("./samplingFrequency");
 const {
     SYSTEM_CLOCK,
     adaptiveReadCost,
@@ -31,6 +31,8 @@ const { targetCheckMonitor } = require("./chip/targetIdentity");
 const {
     OpenOcdProcess,
     managedServerLaunch,
+    findFreePort,
+    detectDcache,
     isFatalProbeLog,
     isTransportProbeFailure,
     isTentativeBoostRecoverableLog
@@ -61,21 +63,6 @@ const MAX_SCATTER_BYTES = 4096;
 const MAX_SCATTER_READ_GAP_BYTES = 4;
 const MAX_READ_BATCH_CACHE_ENTRIES = 8;
 
-// Lets the OS pick a free ephemeral port. OpenOCD's Tcl port has no authentication, so a fixed port would let any local
-// process connect during sampling and issue halt/write_memory; pick a random one unless a port is configured.
-function findFreePort() {
-    return new Promise((resolve) => {
-        const server = net.createServer();
-        server.unref();
-        server.once("error", () => resolve(0));
-        server.listen(0, "127.0.0.1", () => {
-            const address = server.address();
-            const port = address && typeof address === "object" ? address.port : 0;
-            server.close(() => resolve(port));
-        });
-    });
-}
-
 class ManagedOpenOcdSession {
     // options: { executable, probe, target, cwd, port, gdbPort, intervalMs, mode }
     // handlers: { onSample(samples,t), onStatus(msg), onError(msg), onDegraded(error), onDisconnect(error) }
@@ -83,6 +70,7 @@ class ManagedOpenOcdSession {
         if (options?.isolated)
             return /** @type {any} */ (new (require("./samplingSession").SamplingSession)(options, handlers));
         this.options = options || {};
+        this.limits = this.options.limits || OPENOCD_SAMPLING_LIMITS;
         this.clock = { ...SYSTEM_CLOCK, ...this.options.clock };
         this.handlers = handlers || {};
         this.server = new OpenOcdProcess(this.clock);
@@ -139,8 +127,10 @@ class ManagedOpenOcdSession {
         this._startCompleted = false;
         this.scatterReads = false;
         this._scatterFailures = 0;
+        this.dcacheEnabled = false;
+        this.dcacheSizeKb = null;
         this.ramSectionRanges = [];
-        this.targetIntervalMs = clampSamplingIntervalMs(this.options.intervalMs, 100);
+        this.targetIntervalMs = clampIntervalForLimits(this.options.intervalMs, 100, this.limits);
         this.effectiveIntervalMs = Math.max(100, this.targetIntervalMs);
         this._recentDurations = [];
         this._consecutiveSuccesses = 0;
@@ -381,7 +371,7 @@ class ManagedOpenOcdSession {
 
     setIntervalMs(ms) {
         if (this.ratePlan) {
-            const interval = clampSamplingIntervalMs(ms, 1000 / 30);
+            const interval = clampIntervalForLimits(ms, 1000 / 30, this.limits);
             const changed = interval !== this.ratePlan.graphIntervalMs;
             if (changed) {
                 this.ratePlan.graphIntervalMs = interval;
@@ -402,7 +392,7 @@ class ManagedOpenOcdSession {
         const ramSectionRanges = normalizeRamSectionRanges(plan.ramSectionRanges);
         const ratePlan = new MultiRatePlan({
             ...plan,
-            graphIntervalMs: clampSamplingIntervalMs(plan.graphIntervalMs, 1000 / 30),
+            graphIntervalMs: clampIntervalForLimits(plan.graphIntervalMs, 1000 / 30, this.limits),
             unlimited: plan.unlimited === true && this.mode !== "debug",
             prioritizeGraph: this.mode === "standalone"
         });
@@ -453,7 +443,7 @@ class ManagedOpenOcdSession {
     }
 
     _setClockInterval(ms, force = false) {
-        const interval = clampSamplingIntervalMs(ms, 100);
+        const interval = clampIntervalForLimits(ms, 100, this.limits);
         if (interval === this.targetIntervalMs && !force) return;
         this.sampleEpoch++;
         this.options.intervalMs = interval;
@@ -562,6 +552,8 @@ class ManagedOpenOcdSession {
             consumers,
             noEchoResponses: this.tcl.noEchoResponses,
             scatterReads: this.scatterReads,
+            dcacheEnabled: this.dcacheEnabled,
+            dcacheSizeKb: this.dcacheSizeKb,
             p95DurationMs: Number(p95.toFixed(2)),
             missedDeadlines: this._missedDeadlines,
             pauseReason: this._pauseReason,
@@ -697,8 +689,7 @@ class ManagedOpenOcdSession {
             throw new Error(`Invalid OpenOCD configuration：${this.options.probe} / ${this.options.target}`);
         }
         const port = clampInteger(this.options.port, 6666, 1, 65535);
-        this.targetIntervalMs = clampSamplingIntervalMs(this.options.intervalMs, 100);
-        this.options.intervalMs = this.targetIntervalMs;
+        this.targetIntervalMs = clampIntervalForLimits(this.options.intervalMs, 100, this.limits);
         const gdbPort = this.mode === "debug" ? clampInteger(this.options.gdbPort, 0, 1, 65535) : 0;
         if (this.mode === "debug" && !gdbPort) throw new Error("Managed debug OpenOCD requires a GDB port");
         if (/(^|\/)gd32vf103\.cfg$/i.test(this.options.target)) {
@@ -752,6 +743,7 @@ class ManagedOpenOcdSession {
                         this.tcl.release();
                         this.samplingRecovery.confirm(targetCheck.observed);
                         await this._detectScatter();
+                        if (!this.samplingRecovery.pending) await this._detectDcache();
                         await this._ensureTclConnected();
                         const frameDurationMs = this._speedTuner.shouldTuneAtStart(this.watch)
                             ? await this._speedTuner.tune(this)
@@ -1057,6 +1049,12 @@ class ManagedOpenOcdSession {
             // command also refuses before the target is examined, so ask once more after a good cycle.
             this._scatterRecheck = String(error?.message || "").startsWith("EMBERPROBE_SCATTER_UNSUPPORTED");
         }
+    }
+
+    async _detectDcache() {
+        const { enabled, sizeKb } = await detectDcache(this.tcl, this.options);
+        this.dcacheEnabled = enabled;
+        this.dcacheSizeKb = sizeKb;
     }
 
     _sendReadCommand(cmd, guard) {

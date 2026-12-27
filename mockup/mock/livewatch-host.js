@@ -9,6 +9,36 @@
     var data = root.EmberProbeLiveWatchData;
     var sampling = root.EmberProbeMockSampling;
 
+    function spectrum(history, scope, message) {
+        const engine = root.EmberProbeFftEngine;
+        const options = engine.normalizeFftOptions(message.options);
+        engine.validateFftRange(message.range, options.sourceMode);
+        const names = Array.isArray(message.names) ? [...new Set(message.names)] : [];
+        const selected = names.slice(0, engine.MAX_FFT_SERIES);
+        const range = message.range ?? history.status(scope, message.snapshotId).bounds;
+        const maxPoints = options.autoSizes ? engine.fftReadLimit(options) : options.maxPoints;
+        const raw = range
+            ? history.rawRange(scope, selected, range, { maxPoints }, message.snapshotId)
+            : { series: [] };
+        const state = history._source(scope, message.snapshotId);
+        const byName = new Map(raw.series.map((channel) => [channel.name, channel]));
+        const series = [];
+        for (const name of selected) {
+            const item = state.series.get(name)?.item;
+            if (!item) continue;
+            const channel = byName.get(name) ?? { name, item };
+            if (maxPoints < options.maxPoints) channel.truncated = false;
+            series.push(engine.computeSeriesFft(channel, options));
+        }
+        const droppedSeriesCount = names.length - selected.length;
+        return {
+            ...raw,
+            series,
+            droppedSeriesCount,
+            seriesLimitReached: droppedSeriesCount > 0
+        };
+    }
+
     function createLiveWatchHost(iframe, options) {
         options = options || {};
         var notify = options.notify || function () {};
@@ -223,7 +253,7 @@
                     maxClockKhz: 20000,
                     clockStepKhz: 1000,
                     minFrequencyHz: 0.1,
-                    maxFrequencyHz: 200,
+                    maxFrequencyHz: 100000,
                     supportsAdaptiveClock: true,
                     supportsUnlimited: true
                 }
@@ -413,6 +443,21 @@
                 if (exportScope !== scope || revision !== historyRevision)
                     return send({ type: "exportCsvResult", ok: false, message: "History changed before export" });
                 const fileName = name.toLowerCase().endsWith(".csv") ? name : name + ".csv";
+                if (message.spectrum) {
+                    const plan = root.EmberProbeFftCsv.prepare(message.spectrum, (text) =>
+                        root.EmberProbeMockCsv.esc(text, true)
+                    );
+                    const csv = [...plan.chunks()].join("");
+                    const ok = triggerDownload(csv, fileName);
+                    if (ok) lastCsv = { fileName, csv };
+                    return send({
+                        type: "exportCsvResult",
+                        ok,
+                        file: fileName,
+                        seriesCount: plan.seriesCount,
+                        rowCount: plan.rows
+                    });
+                }
                 const available = archive.status(scope).variables;
                 const names = (Array.isArray(message.names) ? [...new Set(message.names)] : available).filter((key) =>
                     available.includes(key)
@@ -460,6 +505,7 @@
 
         function handle(message) {
             switch (message.type) {
+                case "chartFft":
                 case "chartViewport":
                 case "chartFreeze":
                 case "chartResume": {
@@ -467,7 +513,8 @@
                     configureHistory();
                     try {
                         var result;
-                        if (message.type === "chartViewport")
+                        if (message.type === "chartFft") result = spectrum(history, scope, message);
+                        else if (message.type === "chartViewport")
                             result = history.viewport(
                                 scope,
                                 message.names,
@@ -491,6 +538,7 @@
                         send({
                             type: message.type + "Result",
                             error: error.message,
+                            snapshotId: message.snapshotId,
                             requestId: message.requestId,
                             historyRevision: historyRevision
                         });
@@ -692,5 +740,5 @@
         };
     }
 
-    root.EmberProbeLiveWatchHost = { create: createLiveWatchHost };
+    root.EmberProbeLiveWatchHost = { create: createLiveWatchHost, spectrum };
 })(typeof window !== "undefined" ? window : globalThis);

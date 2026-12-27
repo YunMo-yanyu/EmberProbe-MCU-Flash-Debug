@@ -1,8 +1,8 @@
 {
   "name": "emberprobe",
   "displayName": "EmberProbe - MCU Flash & Debug",
-  "description": "Modern MCU flashing and debugging with OpenOCD, probe-rs, XR-DAP, automatic target detection, live variables, and MCP.",
-  "version": "0.9.6",
+  "description": "Agent友好的现代化Cortex-M与RISC-V调试插件",
+  "version": "0.9.8",
   "publisher": "BakeSheep",
   "repository": {
     "type": "git",
@@ -154,6 +154,11 @@
         "title": "EmberProbe: 选择 RTT 通道"
       },
       {
+        "command": "mcu-vscode.rttFind",
+        "title": "EmberProbe: 搜索 RTT 终端",
+        "icon": "$(search)"
+      },
+      {
         "command": "mcu-vscode.rttClearTerminal",
         "title": "EmberProbe: 清空 RTT 终端",
         "icon": "$(clear-all)"
@@ -215,12 +220,21 @@
           "when": "view == mcu-vscode.mainView"
         },
         {
+          "command": "mcu-vscode.rttFind",
+          "group": "navigation@1",
+          "when": "view == emberprobe.rttTerminal"
+        },
+        {
           "command": "mcu-vscode.rttClearTerminal",
-          "group": "navigation",
+          "group": "navigation@2",
           "when": "view == emberprobe.rttTerminal"
         }
       ],
       "commandPalette": [
+        {
+          "command": "mcu-vscode.rttFind",
+          "when": "emberprobe.rttTerminalVisible"
+        },
         {
           "command": "mcu-vscode.rttClearTerminal",
           "when": "emberprobe.rttTerminalVisible"
@@ -339,6 +353,33 @@
             "description": "仅用于 CMSIS-DAP 探针的 OpenOCD 兼容模式（cmsis-dap quirk）。auto 保持脚本默认行为，enable 启用兼容模式并关闭多包流水线，disable 关闭兼容模式。 / OpenOCD compatibility mode (cmsis-dap quirk) for CMSIS-DAP probes. auto keeps the script default, enable turns on compatibility mode and disables multi-packet pipelining, and disable turns off compatibility mode.",
             "order": 4
           },
+          "emberprobe.dapPowerDownOnExit": {
+            "type": "boolean",
+            "default": false,
+            "scope": "resource",
+            "description": "OpenOCD 退出时自动下电 ARM DAP 调试域（-power-down-on-exit），便于低功耗目标在断开后进入 Stop/Standby 睡眠。旧版外部 OpenOCD 不支持该选项时会自动忽略。 / Power down ARM DAP debug domains when OpenOCD exits (-power-down-on-exit) so low-power targets can enter Stop/Standby sleep after disconnecting. Ignored automatically on older external OpenOCD builds.",
+            "order": 5
+          },
+          "emberprobe.openocdFlashPreset": {
+            "type": "string",
+            "enum": [
+              "",
+              "quadspi",
+              "octospi1",
+              "octospi2",
+              "octospi1+octospi2",
+              "dual_bank",
+              "dual_bank+quadspi",
+              "dual_bank+octospi1",
+              "dual_bank+octospi2",
+              "dual_bank+octospi1+octospi2",
+              "max32_qspi"
+            ],
+            "default": "",
+            "scope": "resource",
+            "description": "受控的 OpenOCD 双 Bank / 外部 Flash 脚本变量预设，在加载目标脚本前设置对应变量（例如 QUADSPI=1、OCTOSPI1=1、OCTOSPI2=1、DUAL_BANK=1 或 MAX32_QSPI_ENABLE=1）。仅适用于支持该变量的目标脚本（STM32 F4/F7/G4/H7/L4、MAX32690）；STM32 外部 Flash 仍需板级引脚/时钟初始化，MAX32690 默认 1.8 V 供电。 / Allow-listed OpenOCD dual-bank / external Flash script variable preset set before loading the target script (such as QUADSPI=1, OCTOSPI1=1, OCTOSPI2=1, DUAL_BANK=1, or MAX32_QSPI_ENABLE=1). Applies only to matching target scripts (STM32 F4/F7/G4/H7/L4, MAX32690); STM32 external Flash still requires board-specific pin/clock initialization, and MAX32690 defaults to 1.8 V.",
+            "order": 6
+          },
           "emberprobe.rtos": {
             "type": "string",
             "enum": [
@@ -395,7 +436,7 @@
             "default": 30,
             "minimum": 0.1,
             "maximum": 200,
-            "description": "波形窗口目标采样频率（Hz），默认 30，范围 0.1–200。侧栏目标固定为 20 Hz；实际速率受探针吞吐能力限制。 / Target waveform sampling frequency (Hz), default 30, range 0.1–200. The sidebar targets a fixed 20 Hz; actual rates depend on probe throughput.",
+            "description": "工作区默认波形目标采样频率（Hz），默认 30，配置范围 0.1–200。OpenOCD、XR-DAP 和 Near-DAP 可在波形窗口或 sampling_configure 中设为最高 100 kHz；probe-rs 上限为 200 Hz。侧栏目标固定为 20 Hz；实际速率受探针吞吐能力限制。 / Default workspace waveform sampling frequency (Hz), default 30, setting range 0.1–200. OpenOCD, XR-DAP, and Near-DAP support up to 100 kHz in Live Watch or sampling_configure; probe-rs is capped at 200 Hz. The sidebar targets a fixed 20 Hz; actual rates depend on probe throughput.",
             "order": 1
           },
           "emberprobe.backend": {
@@ -446,7 +487,7 @@
           },
           "emberprobe.samplingArchiveMaxMiB": {
             "type": "number",
-            "default": 1024,
+            "default": 4096,
             "minimum": 64,
             "maximum": 102400,
             "description": "当前扩展会话的采样历史磁盘占用上限（MiB）。修改立即生效；调高后可重新开始因写满停止的采样。退出时自动删除归档。 / Sampling history disk limit (MiB) for the current extension session. Changes apply immediately; raising the limit allows sampling stopped by a full archive to restart. Archives are deleted on exit.",
@@ -592,7 +633,8 @@
                       "enum": [
                         "text",
                         "raw",
-                        "hex"
+                        "hex",
+                        "defmt"
                       ]
                     },
                     "encoding": {
@@ -622,7 +664,7 @@
             "default": [
               0
             ],
-            "markdownDescription": "要读取的 RTT up 通道，最多 16 个，例如 `[0, { \"index\": 1, \"mode\": \"trim\", \"format\": \"hex\" }]`。对象写法还可以设置 `format`（text、raw、hex）、`encoding` 和 `down`（输入发往的 down 通道）。省略 mode 保持固件模式；设置 mode 需要精确控制块地址和从 VS Code 启动。block 可能阻塞固件，停止 RTT 不恢复原模式。修改后手动重新启动 RTT 生效。 / RTT up channels, up to 16, e.g. `[0, { \"index\": 1, \"mode\": \"trim\", \"format\": \"hex\" }]`. The object form also sets `format` (text, raw, hex), `encoding` and `down` (the down channel that receives input). Omit mode to retain firmware behavior. Overrides require an exact control block address and a start from VS Code. Block can stall firmware; stopping RTT does not restore modes. Manually restart RTT to apply changes.",
+            "markdownDescription": "要读取的 RTT up 通道，最多 16 个，例如 `[0, { \"index\": 1, \"mode\": \"trim\", \"format\": \"hex\" }]`。对象写法还可以设置 `format`（text、raw、hex、defmt）、`encoding` 和 `down`（输入发往的 down 通道）。设为 `defmt` 时使用工作区 ELF 的 `.defmt` 表实时解码日志（兼容所有硬件后端，自动忽略 `encoding` 和 `virtualTerminals`，`rtt.bin` 仍保留原始字节）。省略 mode 保持固件模式；设置 mode 需要精确控制块地址和从 VS Code 启动。block 可能阻塞固件，停止 RTT 不恢复原模式。修改后手动重新启动 RTT 生效。 / RTT up channels, up to 16, e.g. `[0, { \"index\": 1, \"mode\": \"trim\", \"format\": \"hex\" }]`. The object form also sets `format` (text, raw, hex, defmt), `encoding` and `down` (the down channel that receives input). Setting `format` to `defmt` decodes frames using the workspace ELF's `.defmt` table across all hardware backends (ignoring `encoding` and `virtualTerminals`, while `rtt.bin` keeps raw wire bytes). Omit mode to retain firmware behavior. Overrides require an exact control block address and a start from VS Code. Block can stall firmware; stopping RTT does not restore modes. Manually restart RTT to apply changes.",
             "order": 1
           },
           "emberprobe.rtt.autoStart": {
@@ -775,6 +817,68 @@
             "order": 3
           }
         }
+      },
+      {
+        "id": "emberprobe.flash",
+        "title": "EmberProbe: 烧录 / Flashing",
+        "order": 6,
+        "properties": {
+          "emberprobe.flash.buildBeforeFlash": {
+            "type": "boolean",
+            "default": false,
+            "description": "烧录前先运行 CMake 编译。优先调用 CMake Tools 的 cmake.build，否则查找 CMakeCache.txt 并执行 cmake --build。编译失败或工作区未受信任时取消烧录。 / Run a CMake build before flashing. Prefers CMake Tools cmake.build; otherwise locates CMakeCache.txt and runs cmake --build. Aborts flashing if the build fails or the workspace is untrusted.",
+            "order": 1
+          },
+          "emberprobe.trustedExternalFlash": {
+            "type": "array",
+            "default": [],
+            "scope": "machine",
+            "description": "本机已信任的片外 Flash 加载器（.stldr）列表，按文件 SHA-256 与 Flash 基址/容量校验，可选绑定目标芯片 UID。仅从用户级设置读取，工作区设置与 Agent 不可修改。 / Machine-scoped list of trusted external Flash loaders (.stldr), verified by file SHA-256 and Flash base/size with optional target chip UID binding. Read from User settings only; workspace settings and Agents cannot modify it.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sha256",
+                "base",
+                "size"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-fA-F]{64}$"
+                },
+                "base": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "size": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                },
+                "uid": {
+                  "type": "string",
+                  "pattern": "^[0-9a-fA-F]{24}$"
+                }
+              }
+            },
+            "order": 2
+          }
+        }
+      }
+    ],
+    "jsonValidation": [
+      {
+        "fileMatch": "/.vscode/emberprobe.json",
+        "url": "./resources/deployment.schema.json"
+      },
+      {
+        "fileMatch": "/emberprobe.json",
+        "url": "./resources/deployment.schema.json"
       }
     ],
     "debuggers": [
@@ -838,6 +942,21 @@
                 "type": "string",
                 "default": "main",
                 "description": "Launch/restart entry point; empty keeps the target halted."
+              },
+              "postDownloadReset": {
+                "type": "boolean",
+                "default": true,
+                "description": "Reset and halt the target after GDB downloads the image. Set false for RAM-direct debugging so loaded RAM contents are preserved."
+              },
+              "entryBreakpointType": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "hardware",
+                  "software"
+                ],
+                "default": "auto",
+                "description": "Breakpoint mode for runToEntryPoint. auto uses a hardware breakpoint when loadFiles is [] or postDownloadReset is false (useful across Bootloader handoff and external XIP Flash)."
               },
               "sourceFileMap": {
                 "type": "object",
@@ -1416,14 +1535,24 @@
     "dist/buildInfo.json",
     "dist/samplingWorker.js",
     "dist/chartHistoryWorker.js",
+    "dist/fftComputeWorker.js",
     "dist/sampling-timer/**/*",
     "dist/elfWorker.js",
+    "dist/rttPanelXterm.js",
+    "dist/rttPanelXterm.css",
     "src/webview/**/*",
     "resources/**/*.tar.gz",
+    "resources/elf-wasm/**/*",
     "resources/probe-rs/**/*",
     "resources/probe-rs-targets/*.yaml",
     "resources/probe-rs-targets/*.json",
     "resources/probe-rs-targets/*.md",
+    "native/elf-core/Cargo.toml",
+    "native/elf-core/Cargo.lock",
+    "native/elf-core/src/**/*.rs",
+    "native/elf-wasm/Cargo.toml",
+    "native/elf-wasm/Cargo.lock",
+    "native/elf-wasm/src/*.rs",
     "native/probe-rs/Cargo.toml",
     "native/probe-rs/Cargo.lock",
     "native/probe-rs/0001-cmsis-dap-read-interface-string.patch",
@@ -1434,6 +1563,8 @@
     "native/probe-rs/src/*.xml",
     "src/hardware/native-flash-targets.json",
     "scripts/build-apm32-flash.js",
+    "scripts/build-elf-wasm.js",
+    "scripts/verify-elf-wasm.js",
     "scripts/build-probe-rs.js",
     "scripts/prepare-probe-rs.js",
     "scripts/probe-rs-notices.js",
@@ -1442,7 +1573,7 @@
     "resources/xrdap/**/*",
     "media/**/*",
     "README.md",
-    "README_ZH.md",
+    "README_EN.md",
     "docs/guide/*.md",
     "docs/design/openocd-build.md",
     "docs/design/native-sampling.md",
@@ -1453,14 +1584,17 @@
     "native/vendor/libwdi/COPYING-LGPL",
     "dist/debugAdapter.js",
     "dist/svdWorker.js",
+    "resources/deployment.schema.json",
     "resources/openocd-targets-manifest.json",
     "native/openocd/0001-emberprobe-read-scatter.patch",
-    "native/openocd/0002-stldr-flash-driver.patch",
     "native/openocd/0003-stm32c5x-target.patch",
     "native/openocd/0004-emberprobe-c5-local-loaders.patch",
     "native/openocd/0005-gd32f30x-dual-bank.patch",
     "native/openocd/0006-artery-dual-bank.patch",
     "native/openocd/0007-cmsis-dap-tcp.patch",
+    "native/openocd/0008-upstream-stm32h5-support.patch",
+    "native/openocd/0009-upstream-stability-backports.patch",
+    "native/openocd/0010-emberprobe-tcl-noecho.patch",
     "native/openocd/build-lock.json",
     "native/openocd/build.sh",
     "native/openocd/prepare-build.js",
@@ -1486,10 +1620,13 @@
     "test:hil:mcp": "node test/hil/run-mcp-baseline.js",
     "release:prepare": "node scripts/release.js",
     "bundle": "node esbuild.js",
+    "build:elf-wasm": "node scripts/build-elf-wasm.js",
+    "verify:elf-wasm": "node scripts/verify-elf-wasm.js",
+    "test:elf-core": "cargo test --locked --manifest-path native/elf-core/Cargo.toml",
     "build:probe-rs": "node scripts/build-probe-rs.js",
     "test:probe-rs": "node scripts/prepare-probe-rs.js && cargo test --locked --manifest-path native/probe-rs/Cargo.toml",
     "vscode:prepublish": "npm run bundle",
-    "package": "npx --yes @vscode/vsce@4.1.1 package --no-dependencies --allow-unused-files-pattern --out dist/emberprobe.vsix",
+    "package": "node scripts/package-platform-vsix.js --local",
     "package:platforms": "node scripts/package-platform-vsix.js",
     "mockup": "node mockup/build.js",
     "mockup:serve": "node mockup/serve.js",
@@ -1507,10 +1644,15 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "@vscode/debugadapter": "1.68.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-search": "0.16.0",
+    "@xterm/addon-web-links": "0.12.0",
+    "@xterm/addon-webgl": "0.19.0",
+    "@xterm/xterm": "6.0.0",
     "fast-xml-parser": "^5.11.0",
-    "fzstd": "^0.1.1",
     "jsonc-parser": "3.3.1",
     "koffi": "3.3.8",
+    "semver": "7.8.6",
     "tar": "^7.5.22",
     "toml-eslint-parser": "1.0.3",
     "yaml": "2.9.1",

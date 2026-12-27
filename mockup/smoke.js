@@ -61,8 +61,15 @@ function fakeCanvas(window) {
         disconnect() {}
     };
     if (!window.matchMedia)
-        window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-    const makeContext = function () {
+        window.matchMedia = () => ({
+            matches: false,
+            addEventListener() {},
+            removeEventListener() {},
+            addListener() {},
+            removeListener() {}
+        });
+    const makeContext = function (kind) {
+        if (kind !== "2d") return null;
         const store = { canvas: this };
         const noop = () => {};
         return new Proxy(store, {
@@ -263,6 +270,41 @@ async function testLiveWatch() {
     }
     await sleep(200);
     check("value pane updated", doc.querySelectorAll("#vars .var-value").length === 3);
+    for (const asset of ["chart-history.js", "fft-engine.js", "livewatch-host.js"])
+        window.eval(fs.readFileSync(path.join(dist, asset), "utf8"));
+    const history = new window.EmberProbeMockHistory.ChartHistoryStore();
+    history.configure("panel", liveWatchData.watchList());
+    history.append(
+        "panel",
+        Array.from({ length: 128 }, (_, i) => ({ name: "g_sensor_temp", t: 1000 + i, value: Math.sin(i) })),
+        1127
+    );
+    const fft = doc.getElementById("fftCanvas");
+    Object.defineProperties(fft, { clientWidth: { value: 640 }, clientHeight: { value: 200 } });
+    window.chartState.x = history.status("panel").bounds;
+    const requests = [];
+    window.api.postMessage = (request) => requests.push(request);
+    doc.getElementById("fftToggle").click();
+    const request = requests.find((m) => m.type === "chartFft");
+    if (request)
+        send({
+            ...request,
+            type: "chartFftResult",
+            ...window.EmberProbeLiveWatchHost.spectrum(history, "panel", request)
+        });
+    check(
+        "FFT pane renders the sample spectrum",
+        !doc.getElementById("fftPane").hidden &&
+            doc.getElementById("fftSummary").textContent.includes("Δf") &&
+            !doc.getElementById("fftLegend") &&
+            !doc.getElementById("fftFocusBtn").hidden &&
+            !doc.getElementById("fftPeakHoldBtn") &&
+            fft.width >= 640
+    );
+    doc.getElementById("fftSettingsToggle").click();
+    check("FFT settings popover toggles open", !doc.getElementById("fftSettingsPopup").hidden);
+    doc.getElementById("fftSettingsToggle").click();
+    check("FFT settings popover toggles closed", doc.getElementById("fftSettingsPopup").hidden);
     check("no live-watch script errors", errors.length === 0);
     if (errors.length) console.error(errors.join("\n"));
     window.close();
@@ -270,7 +312,7 @@ async function testLiveWatch() {
 
 async function testRttPanel() {
     console.log("rtt-panel.zh.html");
-    const { dom, errors } = loadPage("rtt-panel.zh.html");
+    const { dom, errors } = loadPage("rtt-panel.zh.html", fakeCanvas);
     const { window } = dom;
     const doc = window.document;
     await sleep(50);
@@ -280,9 +322,11 @@ async function testRttPanel() {
     ];
     push(window, { type: "rttPanelSnapshot", state: "running", inputMode: "line", history: {}, channels });
     push(window, { type: "rttOutput", channel: 0, text: "ctrl: rpm=1500\r\n" });
+    const panelState = window.eval("state");
+    await panelState.channels.get(0).terminal.flush();
     check("rtt channel tabs rendered", doc.querySelectorAll("#tabs .tab").length === 2);
-    check("rtt output rendered", doc.getElementById("lines").textContent.includes("ctrl: rpm=1500"));
-    check("rtt ansi colours rendered", !!doc.querySelector("#lines span"));
+    check("rtt output rendered", panelState.channels.get(0).terminal.getText().includes("ctrl: rpm=1500"));
+    check("rtt xterm mounted", !!doc.querySelector("#terminalHost .xterm"));
     check("rtt input enabled on a channel with a down buffer", doc.getElementById("input").disabled === false);
     check("no rtt panel script errors", errors.length === 0);
     if (errors.length) console.error(errors.join("\n"));
@@ -301,6 +345,10 @@ function testShellAssets() {
     if (missing.length) console.error("missing:", missing.join(", "));
     check("shell references generated sidebar page", refs.includes("sidebar.zh.html"));
     check("shell references generated live-watch page", refs.includes("livewatch.zh.html"));
+    check(
+        "shell loads FFT before the live-watch host",
+        refs.includes("fft-engine.js") && refs.indexOf("fft-engine.js") < refs.indexOf("livewatch-host.js")
+    );
     check("shell references generated RTT panel page", refs.includes("rtt-panel.zh.html"));
 }
 

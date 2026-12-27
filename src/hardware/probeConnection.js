@@ -1,5 +1,6 @@
 "use strict";
 const { USB_PROFILES, matchesUsbIds } = require("./probeProfile");
+const { boardArch } = require("./boardFlash");
 const { targetArch } = require("./targetDetection");
 
 function connectionError(code, message, details = {}) {
@@ -57,6 +58,105 @@ function normalizeCmsisDapQuirk(value = "auto") {
     throw connectionError("CMSIS_DAP_QUIRK_INVALID", 'CMSIS-DAP quirk mode must be "auto", "enable", or "disable"');
 }
 
+/** @param {unknown} [value] */
+function normalizeDapPowerDownOnExit(value = false) {
+    if (value === undefined || value === null || value === "") return false;
+    if (typeof value === "boolean") return value;
+    throw connectionError("DAP_POWER_DOWN_INVALID", "dapPowerDownOnExit must be a boolean");
+}
+
+const STM32_QUADSPI_TARGETS = Object.freeze([
+    "stm32f4x.cfg",
+    "stm32f7x.cfg",
+    "stm32g4x.cfg",
+    "stm32h7x.cfg",
+    "stm32h7x_dual_bank.cfg",
+    "stm32l4x.cfg"
+]);
+const STM32_OCTOSPI_TARGETS = Object.freeze(["stm32h7x.cfg", "stm32h7x_dual_bank.cfg", "stm32l4x.cfg"]);
+const STM32_DUAL_BANK_TARGETS = Object.freeze(["stm32h7x.cfg", "stm32h7x_dual_bank.cfg"]);
+const MAX32_QSPI_TARGETS = Object.freeze(["max32690.cfg"]);
+
+const OPENOCD_FLASH_PRESETS = Object.freeze({
+    "": Object.freeze({ targets: Object.freeze([]), vars: Object.freeze([]) }),
+    quadspi: Object.freeze({
+        targets: STM32_QUADSPI_TARGETS,
+        vars: Object.freeze([Object.freeze(["QUADSPI", "1"])])
+    }),
+    octospi1: Object.freeze({
+        targets: STM32_OCTOSPI_TARGETS,
+        vars: Object.freeze([Object.freeze(["OCTOSPI1", "1"])])
+    }),
+    octospi2: Object.freeze({
+        targets: STM32_OCTOSPI_TARGETS,
+        vars: Object.freeze([Object.freeze(["OCTOSPI2", "1"])])
+    }),
+    "octospi1+octospi2": Object.freeze({
+        targets: STM32_OCTOSPI_TARGETS,
+        vars: Object.freeze([Object.freeze(["OCTOSPI1", "1"]), Object.freeze(["OCTOSPI2", "1"])])
+    }),
+    dual_bank: Object.freeze({
+        targets: STM32_DUAL_BANK_TARGETS,
+        vars: Object.freeze([Object.freeze(["DUAL_BANK", "1"])])
+    }),
+    "dual_bank+quadspi": Object.freeze({
+        targets: STM32_DUAL_BANK_TARGETS,
+        vars: Object.freeze([Object.freeze(["DUAL_BANK", "1"]), Object.freeze(["QUADSPI", "1"])])
+    }),
+    "dual_bank+octospi1": Object.freeze({
+        targets: STM32_DUAL_BANK_TARGETS,
+        vars: Object.freeze([Object.freeze(["DUAL_BANK", "1"]), Object.freeze(["OCTOSPI1", "1"])])
+    }),
+    "dual_bank+octospi2": Object.freeze({
+        targets: STM32_DUAL_BANK_TARGETS,
+        vars: Object.freeze([Object.freeze(["DUAL_BANK", "1"]), Object.freeze(["OCTOSPI2", "1"])])
+    }),
+    "dual_bank+octospi1+octospi2": Object.freeze({
+        targets: STM32_DUAL_BANK_TARGETS,
+        vars: Object.freeze([
+            Object.freeze(["DUAL_BANK", "1"]),
+            Object.freeze(["OCTOSPI1", "1"]),
+            Object.freeze(["OCTOSPI2", "1"])
+        ])
+    }),
+    max32_qspi: Object.freeze({
+        targets: MAX32_QSPI_TARGETS,
+        vars: Object.freeze([Object.freeze(["MAX32_QSPI_ENABLE", "1"])])
+    })
+});
+
+/** @param {unknown} [value] */
+function normalizeOpenOcdFlashPreset(value = "") {
+    if (value === undefined || value === null) return "";
+    if (typeof value !== "string")
+        throw connectionError("OPENOCD_FLASH_PRESET_INVALID", "openocdFlashPreset must be a string");
+    const preset = value.trim();
+    if (!Object.hasOwn(OPENOCD_FLASH_PRESETS, preset))
+        throw connectionError(
+            "OPENOCD_FLASH_PRESET_INVALID",
+            `Unsupported OpenOCD Flash preset: "${preset}". Expected one of: ${Object.keys(OPENOCD_FLASH_PRESETS).filter(Boolean).join(", ")}`
+        );
+    return preset;
+}
+
+/** @param {unknown} preset @param {string} target */
+function openOcdFlashPresetArgs(preset, target) {
+    const normalized = normalizeOpenOcdFlashPreset(preset);
+    if (!normalized) return [];
+    const entry = OPENOCD_FLASH_PRESETS[normalized];
+    const targetName = String(target || "")
+        .replace(/\\/g, "/")
+        .toLowerCase();
+    if (!entry.targets.includes(targetName)) {
+        throw connectionError(
+            "OPENOCD_FLASH_PRESET_INVALID",
+            `OpenOCD Flash preset "${normalized}" does not apply to target "${target || "(unset)"}". Supported targets: ${entry.targets.join(", ")}`,
+            { preset: normalized, target: String(target || ""), supportedTargets: [...entry.targets] }
+        );
+    }
+    return entry.vars.flatMap(([name, val]) => ["-c", `set ${name} ${val}`]);
+}
+
 function isJlink(config) {
     return config.adapterFamily === "jlink" || /(?:^|\/)jlink\.cfg$/i.test(config.probe || config.debugger || "");
 }
@@ -73,7 +173,8 @@ function probeFamily(config) {
     if (/(?:^|\/)cmsis-dap\.cfg$/i.test(probe)) return "cmsis-dap";
     if (/(?:^|\/)stlink(?:-v[123])?\.cfg$/i.test(probe)) return "stlink";
     const driver = probe.replace(/^.*\//, "").replace(/\.cfg$/i, "");
-    if (["xds110", "nulink", "ft232r", "kitprog", "vsllink", "ti-icdi"].includes(driver)) return driver;
+    if (["xds110", "nulink", "ft232r", "kitprog", "vsllink", "ti-icdi", "ch347", "cklink"].includes(driver))
+        return driver;
     return "";
 }
 
@@ -100,13 +201,15 @@ function canRememberWrite(connection = {}) {
 }
 
 function connectionIdentity(config = {}) {
+    const openocdFlashPreset = normalizeOpenOcdFlashPreset(config.openocdFlashPreset);
     return {
         probe: String(config.probe || config.debugger || ""),
         target: String(config.target || config.mcu || ""),
         transport: config.transport || "auto",
         probeSerial: normalizeProbeSerial(config.probeSerial, probeFamily(config)),
         adapterSpeedKhz: normalizeAdapterSpeed(config.adapterSpeedKhz),
-        openocd: String(config.openocd || config.executable || config.openocdPath || "")
+        openocd: String(config.openocd || config.executable || config.openocdPath || ""),
+        ...(openocdFlashPreset ? { openocdFlashPreset } : {})
     };
 }
 
@@ -129,23 +232,27 @@ function serialMatches(device, serial) {
 function resolveProbeConnection(config, inventory = { devices: [], available: false }) {
     const profile = config.profile;
     const cmsisDapQuirk = normalizeCmsisDapQuirk(config.cmsisDapQuirk);
-    /** @type {ReturnType<typeof connectionIdentity> & {deviceId: string, selection: any, adapterSerial?: string, adapterBackend?: string, cmsisDapQuirk?: string, selectionIdentity?: any}} */
+    const dapPowerDownOnExit = normalizeDapPowerDownOnExit(config.dapPowerDownOnExit);
+    const openocdFlashPreset = normalizeOpenOcdFlashPreset(config.openocdFlashPreset);
+    /** @type {ReturnType<typeof connectionIdentity> & {deviceId: string, selection: any, adapterSerial?: string, adapterBackend?: string, cmsisDapQuirk?: string, dapPowerDownOnExit?: boolean, openocdFlashPreset?: string, selectionIdentity?: any}} */
     const result = {
         ...connectionIdentity(config),
+        ...(dapPowerDownOnExit ? { dapPowerDownOnExit: true } : {}),
         deviceId: "",
         selection: {
             probe: "explicit",
             transport: config.transport && config.transport !== "auto" ? "explicit" : "script-default"
         }
     };
-    // stm32c5x.cfg shuts OpenOCD down under HLA; report it before the session starts.
+    if (openocdFlashPreset && result.target) openOcdFlashPresetArgs(openocdFlashPreset, result.target);
+    // stm32c5x/h5x/n6x.cfg shut OpenOCD down under HLA; report it before the session starts.
     const hla = profile
         ? profile.driver === "hla"
         : config.adapterFamily === "hla" || /(?:^|\/)stlink-hla\.cfg$/i.test(result.probe);
-    if (hla && /(?:^|\/)stm32c5x\.cfg$/i.test(result.target))
+    if (hla && /(?:^|\/)stm32(?:c5|h5|n6)x\.cfg$/i.test(result.target))
         throw connectionError(
             "PROBE_HLA_UNSUPPORTED",
-            "STM32C5 cannot be debugged through an HLA adapter; use interface/stlink.cfg for ST-Link",
+            `${result.target} cannot be debugged through an HLA adapter; use interface/stlink.cfg for ST-Link`,
             { target: result.target, probe: result.probe }
         );
     // Network, local and unverified adapters keep OpenOCD's own selection; an explicit serial is still passed.
@@ -338,8 +445,9 @@ function windowsHidOnly(device) {
 
 // Only targets already recognized by autoDetect; do not infer architecture from a probe's name.
 function isKnownCortexM(target) {
+    if (boardArch(target) === "arm") return true;
     if (/^(?:artery|gigadevice|geehy|wch)\//.test(target)) return targetArch(target) === "arm";
-    return /^(?:stm32(?:c[05]|f[012347]|g[04]|h7|l[0145]|u[05]|wba?|wl)x?|geehy\/apm32f[014]x|gd32e23x|nordic\/nrf5[12]|rp2040)\.cfg$/.test(
+    return /^(?:stm32(?:c[05]|f[012347]|g[04]|h(?:5|7(?:rs)?)|l[0145]|n6|u[035]|wba[256]?|wb|wl)x?|geehy\/apm32f[014]x|gd32e23x|nordic\/nrf5[12]|rp2040|ti\/mspm0|silabs\/xg2[1345689]|holtek\/ht32f4x|numicro|max326(?:50|55|60|62|66))\.cfg$/.test(
         target
     );
 }
@@ -349,6 +457,10 @@ module.exports = {
     normalizeProbeSerial,
     normalizeAdapterSpeed,
     normalizeCmsisDapQuirk,
+    normalizeDapPowerDownOnExit,
+    OPENOCD_FLASH_PRESETS,
+    normalizeOpenOcdFlashPreset,
+    openOcdFlashPresetArgs,
     isJlink,
     probeFamily,
     connectionIdentity,

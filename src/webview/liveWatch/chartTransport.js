@@ -99,5 +99,80 @@
         }
         return decoded;
     }
-    return { encodeViewport, decodeViewport };
+
+    const F32_MIN_NORMAL = 1e-35;
+    const F32_MAX_SAFE = 1e35;
+
+    function isFloatArray(value) {
+        return isTypedArray(value, "Float32Array") || isTypedArray(value, "Float64Array");
+    }
+
+    function decodeFft(series) {
+        if (!Array.isArray(series)) return [];
+        const decoded = [];
+        for (const entry of series) {
+            if (!entry || typeof entry !== "object") continue;
+            const { magnitudes } = entry;
+            if (magnitudes === undefined && ["noData", "unsupportedType", "insufficientSamples"].includes(entry.status))
+                decoded.push(entry);
+            else if (isFloatArray(magnitudes)) {
+                decoded.push(entry);
+            }
+        }
+        return decoded;
+    }
+
+    function needsFloat64(entry) {
+        return entry.removeDc === false && (entry.item?.type === "u64" || entry.item?.type === "i64");
+    }
+
+    function packFftMagnitudes(entry, compact) {
+        const mags = entry.magnitudes;
+        const partial = mags.byteOffset !== 0 || mags.byteLength !== mags.buffer.byteLength;
+        if (isTypedArray(mags, "Float32Array")) {
+            return partial ? new Float32Array(mags) : mags;
+        }
+        if (compact && !needsFloat64(entry)) {
+            const len = mags.length;
+            const f32 = new Float32Array(len);
+            let fits = true;
+            for (let i = 0; i < len; i++) {
+                const v = mags[i];
+                if (v !== 0 && !(v >= F32_MIN_NORMAL && v <= F32_MAX_SAFE)) {
+                    fits = false;
+                    break;
+                }
+                f32[i] = v;
+            }
+            if (fits) return f32;
+        }
+        return partial ? new Float64Array(mags) : mags;
+    }
+
+    function encodeFft(result, options = {}) {
+        const compact = options?.compact !== false;
+        const rawSeries = Array.isArray(result?.series) ? result.series : [];
+        const series = [];
+        const transfer = [];
+        const seen = new Set();
+        for (const entry of rawSeries) {
+            if (!entry || typeof entry !== "object") continue;
+            const { magnitudes } = entry;
+            if (
+                magnitudes === undefined &&
+                ["noData", "unsupportedType", "insufficientSamples"].includes(entry.status)
+            ) {
+                series.push(entry);
+            } else if (isFloatArray(magnitudes)) {
+                const packed = packFftMagnitudes(entry, compact);
+                series.push(packed === magnitudes ? entry : { ...entry, magnitudes: packed });
+                if (!seen.has(packed.buffer)) {
+                    seen.add(packed.buffer);
+                    transfer.push(packed.buffer);
+                }
+            }
+        }
+        return { message: { ...result, series }, transfer };
+    }
+    return { encodeViewport, decodeViewport, encodeFft, decodeFft };
 });

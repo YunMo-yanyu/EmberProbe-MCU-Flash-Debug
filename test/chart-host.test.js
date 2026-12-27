@@ -17,7 +17,7 @@ const elf = require("../src/elfSymbols");
 const { LiveWatchService, buildChartHistoryItems } = require("../src/services/liveWatchService");
 const { SamplingArchive } = require("../src/services/samplingArchive");
 const { decodeRecords } = require("../src/services/samplingArchiveFormat");
-const { encodeViewport, decodeViewport } = require("../src/webview/liveWatch/chartTransport");
+const { encodeViewport, decodeViewport, encodeFft, decodeFft } = require("../src/webview/liveWatch/chartTransport");
 const { loadProvider } = require("./helpers/load-provider");
 const { render } = require("./helpers/render-webview");
 const { scenario } = require("./helpers/scenario");
@@ -911,7 +911,7 @@ async function identity() {
 async function restore() {
     const fs = require("fs");
     // Charts reopened after a VS Code restart show the curves the user left on, and narrow sidebar
-    // member rows keep their values right-aligned once the type badge is hidden.
+    // member rows keep their values right-aligned beside the type badge.
 
     const items = [
         { name: "speed", type: "f32" },
@@ -982,18 +982,14 @@ async function restore() {
         assert.deepStrictEqual(posted.filter((message) => message.type === "watchList").at(-1).items, items);
     }
 
-    // The member name, not the type badge, absorbs the free space, so hiding the badge in narrow
-    // sidebars cannot move the value to the left.
+    // The right-aligned reading absorbs free space, keeping the type beside its name.
     {
         const css = fs.readFileSync(path.resolve(__dirname, "../src/webview/sidebar/app.css"), "utf8");
         const block = (selector) => css.match(new RegExp(selector.replace(/[.>]/g, "\\$&") + "\\s*\\{([^}]*)\\}"))?.[1];
-        assert.match(block(".sb-mrow > .sb-mname"), /margin-right:\s*auto/);
+        assert.match(block(".sb-mrow > .sb-mval"), /flex:\s*1 1 auto/);
+        assert.match(block(".sb-mrow > .sb-mval"), /text-align:\s*right/);
         assert.doesNotMatch(block(".sb-mrow > .sb-mtype"), /margin-left:\s*auto/);
-        assert.match(
-            css,
-            /@media\(max-width:260px\)\{[^}]*#liveValues \.sb-mtype/,
-            "narrow sidebars hide the type badge"
-        );
+        assert.match(block(".sb-mrow > .sb-mtype"), /flex:\s*0 1 auto/);
     }
 
     console.log("Chart restore curve visibility and narrow sidebar alignment tests passed");
@@ -1527,6 +1523,81 @@ async function transport() {
 }
 
 (async () => {
+    await scenario(
+        "FFT CSV writes the selected snapshot atomically and rejects stale or malformed frames",
+        async () => {
+            const fs = require("fs/promises");
+            const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ep-fft-"));
+            const file = path.join(dir, "test.csv");
+            const replies = [];
+            const entry = { panelId: 1, watchKey: "watch", post: (m) => replies.push(m) };
+            let target = file;
+            let dialogs = 0;
+            const receive = createLivePanelHandler({ _debugSamplingScope: () => "panel" }, entry, {
+                workspace: {},
+                Uri: { file: (p) => p, joinPath: path.join },
+                window: {
+                    showSaveDialog: async (options) => {
+                        dialogs++;
+                        assert.match(path.basename(options.defaultUri), /^emberprobe-fft-/);
+                        return target ? { fsPath: target } : undefined;
+                    }
+                }
+            });
+            const channel = {
+                displayName: "速率",
+                sampleRateHz: 16,
+                sampleCount: 16,
+                fftSize: 16,
+                gain: 1,
+                averageCount: 1,
+                welchSegments: 1,
+                window: "hann",
+                holdMode: "off",
+                removeDc: true,
+                peakBin: null,
+                magnitudes: new Float32Array(9).fill(2)
+            };
+            const request = {
+                type: "exportCsv",
+                historyRevision: 0,
+                fileName: "../bad.csv",
+                spectrum: { series: [channel], parameters: false, unit: "linear" }
+            };
+            try {
+                await receive(request);
+                assert.deepEqual(replies.at(-1), {
+                    type: "exportCsvResult",
+                    ok: true,
+                    file: "test.csv",
+                    seriesCount: 1,
+                    rowCount: 9
+                });
+                const original = await fs.readFile(file, "utf8");
+                assert(original.startsWith("\uFEFFFrequency_Hz,速率_Peak\r\n0,2\r\n"));
+                assert.equal(entry._lastCsvExport.fsPath, file);
+                await receive({ ...request, spectrum: { ...request.spectrum, unit: "invalid" } });
+                assert.equal(dialogs, 1);
+                assert.equal(replies.at(-1).ok, false);
+                await receive({ ...request, historyRevision: 2 });
+                assert.match(replies.at(-1).message, /History changed/);
+                target = file + ".txt";
+                await receive(request);
+                assert.match(replies.at(-1).message, /CSV output path/);
+                target = null;
+                await receive(request);
+                assert(replies.at(-1).cancelled);
+                target = file;
+                channel.gain = Number.MAX_VALUE;
+                await receive(request);
+                assert.equal(replies.at(-1).ok, false);
+                assert.equal(await fs.readFile(file, "utf8"), original);
+                assert.deepEqual(await fs.readdir(dir), ["test.csv"]);
+            } finally {
+                await fs.rm(dir, { recursive: true, force: true });
+            }
+        }
+    );
     await scenario("Panel migration, multi-panel styles, history batches and snapshot export", panels);
     await scenario(
         "A session switch during an Agent clear keeps the new chart history and viewport in sync",
@@ -1815,6 +1886,118 @@ async function transport() {
     await scenario(
         "Huge composites under memory and queue pressure keep sampling, the full archive and one warning",
         recording
+    );
+    await scenario(
+        "FFT transport compacts to Float32Array, preserves Float64Array precision, and isolates subarrays",
+        () => {
+            const wholeF32 = vm.runInNewContext("new Float32Array([1,2,3])");
+            const wholeF64 = vm.runInNewContext("new Float64Array([1e40, 2, 3])");
+            const compactF64 = new Float64Array([0, 4, 5, 6]).subarray(1, 3);
+            const u64Dc = {
+                item: { type: "u64" },
+                removeDc: false,
+                magnitudes: new Float64Array([18446744073709550000, 12.5])
+            };
+            const { message, transfer } = encodeFft({
+                series: [
+                    { magnitudes: wholeF32 },
+                    { magnitudes: compactF64 },
+                    { magnitudes: wholeF64 },
+                    u64Dc,
+                    { status: "noData" }
+                ]
+            });
+            assert.strictEqual(transfer.length, 4);
+            const cloned = structuredClone(message, { transfer });
+            const decoded = decodeFft(cloned.series);
+            assert.strictEqual(wholeF32.byteLength, 0);
+            assert.strictEqual(wholeF64.byteLength, 0);
+            assert.strictEqual(compactF64.byteLength, 16, "subarray source must not be detached");
+            assert.ok(decoded[0].magnitudes instanceof Float32Array);
+            assert.deepStrictEqual([...decoded[0].magnitudes], [1, 2, 3]);
+            assert.ok(decoded[1].magnitudes instanceof Float32Array);
+            assert.deepStrictEqual([...decoded[1].magnitudes], [4, 5]);
+            assert.strictEqual(decoded[1].magnitudes.buffer.byteLength, 8);
+            assert.ok(decoded[2].magnitudes instanceof Float64Array, "out-of-range Float32 values keep Float64Array");
+            assert.deepStrictEqual([...decoded[2].magnitudes], [1e40, 2, 3]);
+            assert.ok(decoded[3].magnitudes instanceof Float64Array, "u64 removeDc=false keeps Float64Array");
+            assert.strictEqual(decoded[3].magnitudes[0], 18446744073709550000);
+            assert.strictEqual(decoded[4].status, "noData");
+            // decodeFft preserves aligned subviews zero-copy (e.g. CLion binary WS envelopes).
+            const backing = new ArrayBuffer(32);
+            const subview = new Float32Array(backing, 8, 4);
+            subview.set([1, 2, 3, 4]);
+            assert.strictEqual(decodeFft([{ magnitudes: subview }])[0].magnitudes.buffer, backing);
+            assert.deepStrictEqual(decodeFft([null, { magnitudes: new Uint8Array(4) }, {}]), []);
+        }
+    );
+    await scenario(
+        "FFT filters watched channels, restores eviction and drops stale or superseded replies without changing viewport names",
+        async () => {
+            const posts = [],
+                requests = [],
+                restores = [];
+            const entry = {
+                post: (m) => posts.push(m),
+                historyRevision: 3,
+                historyItems: [{ name: "x" }],
+                historyViewportNames: ["y"]
+            };
+            let stale = false;
+            let supersede = false;
+            const handle = createLivePanelHandler(
+                {
+                    _debugSamplingScope: () => "p",
+                    _historyFeed: { flushAppend() {}, restore: async (e, names) => restores.push(names) },
+                    _chartHistory: {
+                        request: async (method, args) => {
+                            requests.push([method, ...args]);
+                            if (supersede)
+                                throw Object.assign(new Error("Superseded"), { code: "CHART_FFT_SUPERSEDED" });
+                            if (stale) entry.historyRevision++;
+                            return requests.length === 1 ? { evictedNames: ["x"] } : { series: [] };
+                        }
+                    }
+                },
+                entry,
+                {}
+            );
+            const message = {
+                type: "chartFft",
+                requestId: 7,
+                historyRevision: 3,
+                names: ["x", "other"],
+                options: { sourceMode: "latest" }
+            };
+            await handle(message);
+            assert.deepStrictEqual(requests[0].slice(0, 3), ["fft", "p", ["x"]]);
+            assert.strictEqual(requests[0][4].window, "hann");
+            assert.ok(typeof requests[0][6] === "string" && requests[0][6].startsWith("panel:"));
+            assert.deepStrictEqual(restores, [["x"]]);
+            assert.deepStrictEqual(entry.historyViewportNames, ["y"]);
+            assert.strictEqual(posts[0].type, "chartFftResult");
+            for (const patch of [
+                { options: {} },
+                { range: { min: 4, max: 1 } },
+                { options: { fftSize: 7 } },
+                { range: { min: NaN, max: 1 } }
+            ]) {
+                await handle({ ...message, ...patch });
+                assert.ok(posts.at(-1).error);
+                assert.strictEqual(posts.at(-1).requestId, 7);
+                assert.strictEqual(posts.at(-1).historyRevision, 3);
+            }
+            assert.strictEqual(requests.length, 2);
+            supersede = true;
+            await handle(message);
+            assert.strictEqual(posts.length, 5, "superseded FFT must not post an error to the webview");
+            supersede = false;
+            stale = true;
+            await handle(message);
+            await handle(message);
+            assert.strictEqual(requests.length, 4);
+            assert.strictEqual(posts.length, 5);
+        }
     );
     await scenario("Viewport transport: round-trip, precision, gaps, validation, transfer and size", transport);
     console.log("Chart host, panel identity, restore, recording and transport tests passed");

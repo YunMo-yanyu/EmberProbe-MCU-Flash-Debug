@@ -166,8 +166,8 @@ const panelChannels = (panel) =>
         const { service, panel } = makeService({ channels: twoChannels });
         await service.startCommand();
         assert.deepStrictEqual(panelChannels(panel), [
-            { index: 0, name: "Terminal", active: true, hasInput: true },
-            { index: 2, name: "Log", active: true, hasInput: false }
+            { index: 0, name: "Terminal", generation: 1, active: true, hasInput: true },
+            { index: 2, name: "Log", generation: 1, active: true, hasInput: false }
         ]);
         assert.ok(panel.visible > 0, "the panel tab appears");
         assert.deepStrictEqual(panel.reveals, [true], "a user start brings it forward without taking focus");
@@ -373,6 +373,26 @@ const panelChannels = (panel) =>
             ["a", "\u0003", "\u001b[A", "\r"]
         );
         assert.strictEqual(fired(), "");
+        await service.stopCommand();
+    });
+
+    await scenario("raw panel input must still match the live buffer generation at delivery", async () => {
+        const settings = { inputMode: "raw" };
+        const { service, controller, panel, clock } = makeService({ settings });
+        await service.startCommand();
+        const generation = service.panelSnapshot().channels[0].generation;
+        assert.strictEqual(generation, 1);
+        controller.emit(0, "query");
+        await clock.advance(50);
+        assert.strictEqual(panel.messages.findLast((m) => m.type === "rttOutput").generation, generation);
+        controller.reattach();
+        const next = panelChannels(panel)[0].generation;
+        assert.strictEqual(next, 2);
+        assert.strictEqual(service.sendRaw(0, "old", generation).ok, false);
+        assert.strictEqual(service.sendRaw(0, "new", next).ok, true);
+        settings.inputMode = "line";
+        assert.strictEqual(service.sendRaw(0, "late", next).ok, false);
+        assert.deepStrictEqual(controller.writes, [{ channel: 0, data: "new" }]);
         await service.stopCommand();
     });
 
@@ -682,7 +702,9 @@ const panelChannels = (panel) =>
         channels.up[0].name = "Console";
         channels.up.pop();
         await service.startCommand();
-        assert.deepStrictEqual(panelChannels(panel), [{ index: 0, name: "Console", active: true, hasInput: false }]);
+        assert.deepStrictEqual(panelChannels(panel), [
+            { index: 0, name: "Console", generation: 2, active: true, hasInput: false }
+        ]);
         assert.ok(service.panelSnapshot().channels[0].text.startsWith("kept\r\n"));
         await service.stopCommand();
     });
@@ -1326,6 +1348,7 @@ const panelChannels = (panel) =>
                 assert.strictEqual(fired(), "\r\nrtt.termGap 24\r\n");
                 result = { ...result, generation: 2, cursor: 7, nextCursor: 7, reset: true };
                 service.flush();
+                assert.strictEqual(panelChannels(panel)[0].generation, 2);
                 result = { ...result, reset: false };
                 service.flush();
                 const expected = "\r\nrtt.termGap 24\r\n\r\nrtt.termReattached\r\n\r\nrtt.termGap 7\r\n";
@@ -1606,6 +1629,92 @@ const panelChannels = (panel) =>
         values["rtt.logFile.directory"] = path.resolve("logs");
         assert.strictEqual(host._rttTerminals._settings().logFile, path.resolve("logs", "rtt.log"));
         host._rttTerminals.dispose();
+    });
+
+    await scenario("defmt raw recordings exclude bytes received before start and between recordings", async () => {
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-rtt-defmt-record-"));
+        const { service, controller } = makeService({
+            channels: { up: [{ ...oneChannel.up[0], format: "defmt", encoding: "utf-8" }], down: [] },
+            vscode: { ...fakeVscode(), workspace: { workspaceFolders: [{ uri: { fsPath: tmp } }] } }
+        });
+        const decoded = new RttBuffer({ generation: 1 });
+        controller.readDecoded = (_, request) => decoded.read(request);
+        try {
+            await controller.start();
+            controller.emit(0, Buffer.of(1, 2));
+            service.startAgentRecording("first", true);
+            controller.emit(0, Buffer.of(3, 4));
+            await service.stopRecording({ agentOnly: true });
+            controller.emit(0, Buffer.of(5, 6));
+            service.startAgentRecording("second", true);
+            controller.emit(0, Buffer.of(7, 8));
+            await service.stopRecording({ agentOnly: true });
+            assert.deepStrictEqual(fs.readFileSync(path.join(tmp, "first", "rtt.bin")), Buffer.of(3, 4));
+            assert.deepStrictEqual(fs.readFileSync(path.join(tmp, "second", "rtt.bin")), Buffer.of(7, 8));
+        } finally {
+            service.dispose();
+            fs.rmSync(tmp, { recursive: true, force: true });
+        }
+    });
+
+    await scenario("defmt channel renders decoded colored output while raw log saves exact wire bytes", async () => {
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-rtt-defmt-term-"));
+        try {
+            const rawFile = path.join(tmp, "rtt.bin");
+            const rawBuf = new RttBuffer({ generation: 1 });
+            const decodedBuf = new RttBuffer({ generation: 1 });
+            const clock = new FakeClock();
+            const panel = fakePanel();
+            const controller = {
+                status: () => ({
+                    state: "running",
+                    channels: {
+                        up: [
+                            {
+                                index: 0,
+                                name: "defmt",
+                                size: 1024,
+                                flags: 0,
+                                mode: "skip",
+                                format: "defmt",
+                                encoding: "utf-8"
+                            }
+                        ],
+                        down: []
+                    },
+                    buffers: [{ channel: 0, connected: true, ...rawBuf.stats() }]
+                }),
+                read: (_ch, req) => rawBuf.read(req),
+                readDecoded: (_ch, req) => decodedBuf.read(req)
+            };
+            const service = new RttTerminalService({
+                vscode: fakeVscode(),
+                clock,
+                controller: () => controller,
+                panel: () => panel,
+                settings: () => ({
+                    channels: [{ index: 0, format: "defmt" }],
+                    virtualTerminals: true,
+                    logEnabled: true,
+                    logFile: rawFile,
+                    logDirectory: tmp,
+                    logRaw: true
+                })
+            });
+            service.onStatus(controller.status());
+            rawBuf.append(Buffer.from([0xff, 0x31, 0x05, 0x00]));
+            decodedBuf.append(Buffer.from("0.005 [INFO] imu ready\n", "utf8"));
+            await clock.advance(60);
+            service.dispose();
+            const output = panel.messages
+                .filter((m) => m.type === "rttOutput")
+                .map((m) => m.text)
+                .join("");
+            assert.strictEqual(output, "0.005 \x1b[32m[INFO]\x1b[0m imu ready\r\n");
+            assert.deepStrictEqual(fs.readFileSync(rawFile), Buffer.from([0xff, 0x31, 0x05, 0x00]));
+        } finally {
+            fs.rmSync(tmp, { recursive: true, force: true });
+        }
     });
     console.log("RTT terminal tests passed");
 })().catch((error) => {

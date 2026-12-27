@@ -1,4 +1,6 @@
 node_modules/
+native/elf-core/target/
+native/elf-wasm/target/
 native/probe-rs/target/
 resources/probe-rs/
 dist/
@@ -29,3 +31,8 @@ resources/driver-helper/
 .playwright-mcp/
 .playwright-cli/
 test/hil/smoke.local.json
+clion/plugin/.gradle/
+clion/plugin/build/
+clion/plugin/.idea/
+clion/plugin/.intellijPlatform/
+clion/plugin/.kotlin/

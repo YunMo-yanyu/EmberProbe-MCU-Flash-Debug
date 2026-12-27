@@ -26,6 +26,7 @@ const { normalizeDebugImages, DebugImages } = require("../services/debugImages")
 const { normalizeDebugServerOptions, normalizeStartupTrace } = require("../services/debugConfiguration");
 const { initializePrettyPrinting } = require("../services/prettyPrinting");
 const { normalizeExternalTarget } = require("../services/externalDebugService");
+const { RuntimeVerifier } = require("./runtimeVerifier");
 const { inspectElf } = require("../elfFile");
 
 // GDB reports a single thread as a bare tuple rather than a one-element list, so -thread-info can
@@ -33,6 +34,10 @@ const { inspectElf } = require("../elfFile");
 function threadList(result) {
     const threads = result?.threads;
     return Array.isArray(threads) ? threads : threads ? [threads] : [];
+}
+
+function hasBreakpointAddress(location) {
+    return /^0x[\da-f]+$/i.test(location?.addr || "");
 }
 
 async function fileStamp(file) {
@@ -50,7 +55,9 @@ class EmberDebugSession extends DebugSession {
     constructor(options = {}) {
         super();
         this.mode = options.mode;
+        this.runtimeVerifier = null;
         this.mi = options.mi || new MiClient();
+        this.miFailure = null;
         this.running = false;
         this.executionEpoch = 0;
         this.ready = false;
@@ -116,6 +123,9 @@ class EmberDebugSession extends DebugSession {
             for (const waiter of this.stopWaiters) waiter.reject(error);
             this.stopWaiters.clear();
             if (this.disconnecting) return;
+            // end() cancels even non-read requests. Preserve the transport error
+            // for the active request and the rest of the DAP queue.
+            this.miFailure = { error, reported: false };
             if (!this.ended) this.sendEvent(new OutputEvent(`${error.message}\n`, "stderr"));
             if (this.config.servertype === "external") {
                 void this.close()
@@ -199,9 +209,10 @@ class EmberDebugSession extends DebugSession {
                     if (read && request.command !== "threads" && this.running) task.cancelled = true;
                     if (task.cancelled)
                         throw new Error("Debug read cancelled by execution control; refresh after stopping");
-                    response.body = await this.handle(request.command, request.arguments || {});
+                    const body = await this.handle(request.command, request.arguments || {});
                     if (task.cancelled)
                         throw new Error("Debug read cancelled by execution control; refresh after stopping");
+                    response.body = body;
                     this.sendResponse(response);
                     if (["disconnect", "terminate"].includes(request.command)) {
                         this.end();
@@ -211,11 +222,13 @@ class EmberDebugSession extends DebugSession {
                         this.sendEvent(new InitializedEvent());
                 } catch (error) {
                     const stale = task.cancelled || (read && epoch !== this.executionEpoch);
+                    const failure = task.cancelled && this.miFailure;
                     this.sendErrorResponse(response, {
                         id: 1,
-                        format: localizeError(error, this.lang),
-                        showUser: !stale
+                        format: localizeError(failure ? failure.error : error, this.lang),
+                        showUser: failure ? !failure.reported : !stale
                     });
+                    if (failure) failure.reported = true;
                     if (!this.disconnecting && ["launch", "attach", "configurationDone"].includes(request.command))
                         await this.close();
                 } finally {
@@ -320,6 +333,7 @@ class EmberDebugSession extends DebugSession {
         if (record.kind !== "*") return;
         if (record.class === "running") {
             this.executionEpoch++;
+            this.runtimeVerifier?.invalidate();
             this.running = true;
             this.selectedFrame = undefined;
             this.hoverEvaluations.clear();
@@ -376,31 +390,45 @@ class EmberDebugSession extends DebugSession {
             const dataStop = this.dataBreakpoints.stop(record.data);
             const event = new StoppedEvent(dataStop?.reason || dapReason, this.stopThreadId());
             Object.assign(event.body, { allThreadsStopped: true }, dataStop);
-            this.sendEvent(event);
+            this.reportStop(event);
         }
     }
-    updateBreakpoint(item, bkpt) {
+    reportStop(event) {
+        this.sendEvent(event);
+        if (this.runtimeVerifier)
+            this.requestContext.exit(() => void this.runtimeVerifier.verify().catch(console.error));
+    }
+    updateBreakpoint(item, bkpt, notify = true) {
         const dap = { ...item.dap };
+        const multiple = bkpt.addr === "<MULTIPLE>";
+        if (Array.isArray(bkpt.locations)) item.locations = bkpt.locations;
+        else if (bkpt.addr !== undefined) item.locations = [];
+        const location = multiple ? item.locations.find(hasBreakpointAddress) || bkpt : bkpt;
         if (bkpt.addr !== undefined) {
-            dap.verified = bkpt.addr !== "<PENDING>";
-            if (/^0x[\da-f]+$/i.test(bkpt.addr)) dap.instructionReference = bkpt.addr;
+            dap.verified = multiple ? hasBreakpointAddress(location) : bkpt.addr !== "<PENDING>";
+            if (hasBreakpointAddress(location)) dap.instructionReference = location.addr;
             else delete dap.instructionReference;
         }
-        if (Number(bkpt.line) > 0) dap.line = Number(bkpt.line);
-        if (bkpt.fullname || bkpt.file) {
-            const file = this.mapSource(bkpt.fullname || bkpt.file);
+        const line = Number(location.line || bkpt.line);
+        if (line > 0) dap.line = line;
+        const source = location.fullname || location.file || bkpt.fullname || bkpt.file;
+        if (source) {
+            const file = this.mapSource(source);
             dap.source = { name: path.basename(file), path: file };
         }
         if (bkpt.enabled !== undefined) item.enabled = bkpt.enabled;
         const messages = [];
-        if (!dap.verified) messages.push("Breakpoint has not resolved");
+        if (!dap.verified)
+            messages.push(
+                multiple ? "Breakpoint has multiple locations but none resolved" : "Breakpoint has not resolved"
+            );
         if (item.enabled === "n")
             messages.push("GDB breakpoint is disabled; the VS Code checkbox is unchanged. Use info breakpoints");
         if (messages.length) dap.message = messages.join(". ");
         else delete dap.message;
         if (JSON.stringify(dap) !== JSON.stringify(item.dap)) {
             item.dap = dap;
-            this.sendEvent(new Event("breakpoint", { reason: "changed", breakpoint: dap }));
+            if (notify) this.sendEvent(new Event("breakpoint", { reason: "changed", breakpoint: dap }));
         }
     }
     removeBreakpoint(group, identity, item) {
@@ -676,17 +704,31 @@ class EmberDebugSession extends DebugSession {
         }
         const entry = this.config.runToEntryPoint;
         if (entry) {
+            const bpType = this.config.entryBreakpointType || "auto";
+            const useHardware =
+                bpType === "hardware" ||
+                (bpType === "auto" && (this.config.loadFiles?.length === 0 || this.config.postDownloadReset === false));
             try {
-                const result = await this.mi.command(`-break-insert -t ${quote(entry)}`);
+                let result;
+                if (useHardware) {
+                    try {
+                        result = await this.mi.command(`-break-insert -t -h ${quote(entry)}`);
+                    } catch (hwError) {
+                        if (bpType === "hardware") throw hwError;
+                        result = await this.mi.command(`-break-insert -t ${quote(entry)}`);
+                    }
+                } else {
+                    result = await this.mi.command(`-break-insert -t ${quote(entry)}`);
+                }
                 this.entryBreakpoint = result.bkpt.number;
             } catch (error) {
                 this.sendEvent(new OutputEvent(`Cannot stop at ${entry}: ${error.message}\n`, "stderr"));
-                this.sendEvent(new StoppedEvent("entry", this.stopThreadId()));
+                this.reportStop(new StoppedEvent("entry", this.stopThreadId()));
                 return;
             }
             // Deliberately unpinned: run-to-entry must resume the whole system, not one task.
             await this.execute("-exec-continue");
-        } else this.sendEvent(new StoppedEvent("entry", this.stopThreadId()));
+        } else this.reportStop(new StoppedEvent("entry", this.stopThreadId()));
     }
     async launch(args, attach) {
         if (args.__emberprobeLanguage) this.lang = adapterLanguage(args.__emberprobeLanguage);
@@ -746,6 +788,13 @@ class EmberDebugSession extends DebugSession {
             throw Object.assign(new Error("The ELF changed after native debug preparation"), {
                 i18nKey: "backend.debugElfMismatch"
             });
+        if (args.__emberprobeRuntimeCheck && args.__emberprobeManagedToken && !external && !this.config.serverGroup) {
+            this.runtimeVerifier = new RuntimeVerifier(this);
+            await this.runtimeVerifier.prepare(
+                path.resolve(this.config.cwd || "", this.config.executable),
+                args.__emberprobeRuntimeCheck.external
+            );
+        }
         await this.debugImages.symbols();
         trace?.phase("symbols");
         if (this.config.__emberprobeBackendKind === "tcp") {
@@ -769,9 +818,11 @@ class EmberDebugSession extends DebugSession {
             trace?.phase("reset");
             const download = await this.debugImages.download(executableStamp);
             trace?.phase("download", download);
-            // Reload the reset vector after downloading the firmware.
-            await this.mi.command(`-interpreter-exec console ${quote("monitor reset halt")}`);
-            trace?.phase("postDownloadReset");
+            if (this.config.postDownloadReset !== false) {
+                // Reload the reset vector after downloading the firmware.
+                await this.mi.command(`-interpreter-exec console ${quote("monitor reset halt")}`);
+                trace?.phase("postDownloadReset");
+            }
             await this.reportFirmware(download, executableStamp);
         }
         await this.debugImages.hooks(attach ? "postAttachCommands" : "postLaunchCommands");
@@ -913,16 +964,14 @@ class EmberDebugSession extends DebugSession {
                     const result = await this.mi.command(
                         `-break-insert ${bp.condition ? `-c ${quote(bp.condition)} ` : ""}${quote(location)}`
                     );
-                    const item = result.bkpt;
-                    const dap = {
-                        id: this.nextBreakpoint++,
-                        verified: item.addr !== "<PENDING>",
-                        line: Number(item.line) || bp.line
+                    const bkpt = result.bkpt;
+                    const stored = {
+                        number: bkpt.number,
+                        dap: { id: this.nextBreakpoint++, verified: false, line: bp.line }
                     };
-                    if (/^0x[\da-f]+$/i.test(item.addr)) dap.instructionReference = item.addr;
-                    if (!dap.verified) dap.message = "Breakpoint has not resolved";
-                    updated.set(identity, { number: item.number, dap, enabled: item.enabled });
-                    results.push(dap);
+                    this.updateBreakpoint(stored, bkpt, false);
+                    updated.set(identity, stored);
+                    results.push(stored.dap);
                 } catch (error) {
                     results.push({ verified: false, message: error.message, line: bp.line });
                 }
@@ -941,6 +990,7 @@ class EmberDebugSession extends DebugSession {
         if (this.dataBreakpoints.unsafe)
             throw debugError("dataBreakpointUnsafe", "Remove the unconfirmed software watchpoint before continuing");
         const epoch = ++this.executionEpoch;
+        this.runtimeVerifier?.invalidate();
         const wasRunning = this.running;
         // ^running may arrive before *running. Block stopped reads before the MI write, and
         // never overwrite a fast stop (or a newer running event) when this command settles.
@@ -1128,6 +1178,7 @@ class EmberDebugSession extends DebugSession {
         // Resolve the supplied handle while it is valid, then discard all cached context before CLI execution.
         if (args.frameId !== undefined) await this.selectFrame(args.frameId);
         this.executionEpoch++;
+        this.runtimeVerifier?.invalidate();
         await this.clearVariables({ defer: true });
         this.invalidateVariables();
         let failure;
@@ -1202,6 +1253,8 @@ class EmberDebugSession extends DebugSession {
         return { value, ...metadata };
     }
     async handle(command, args) {
+        if (["restart", "writeMemory", "setExpression", "setVariable"].includes(command))
+            this.runtimeVerifier?.invalidate();
         switch (command) {
             case "initialize":
                 this.clientCapabilities = { ...args };
@@ -1224,7 +1277,7 @@ class EmberDebugSession extends DebugSession {
             case "attach":
                 return this.launch(args, true);
             case "configurationDone":
-                if (this.config.attach) this.sendEvent(new StoppedEvent("pause", this.stopThreadId()));
+                if (this.config.attach) this.reportStop(new StoppedEvent("pause", this.stopThreadId()));
                 else await this.enter();
                 return {};
             case "setExceptionBreakpoints":

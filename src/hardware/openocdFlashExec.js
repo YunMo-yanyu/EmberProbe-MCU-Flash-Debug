@@ -2,6 +2,7 @@
 
 const { matchesOpenOcdExecutable, isVerifiedBridgedTcp, buildOpenOcdOneShotArgs } = require("./openocdLaunch");
 const {
+    assertFlashTarget,
     quoteTclWord,
     buildFlashProgramCommand,
     requiresFlashBounds,
@@ -11,6 +12,7 @@ const {
 } = require("./openocdFlash");
 const { withTargetCheck } = require("../chip/targetIdentity");
 const { imageRanges } = require("../services/flashImageBounds");
+const { buildDeploymentOpenOcdCommands } = require("../deployment/openocdScript");
 
 const PRESERVE_WORK_AREA_CMD = "foreach _ep_target [target names] { $_ep_target configure -work-area-backup 1 }";
 
@@ -30,13 +32,18 @@ function buildOpenOcdProgramCommands(
     connection = {},
     { skipWorkAreaBackup = false, launch = null } = {}
 ) {
+    assertFlashTarget(launch?.executable, target);
+    if (connection.deploymentStaged) {
+        return buildDeploymentOpenOcdCommands(connection.deploymentStaged, target, connection);
+    }
     const word = quoteTclWord(snapshot.replace(/\\/g, "/"));
     const verifiedBridged = isVerifiedBridgedTcp(connection, launch);
     const omitWorkAreaBackup =
         verifiedBridged && (skipWorkAreaBackup === true || connection.skipWorkAreaBackup === true);
+    const speedKhz = connection.ramIssue ? 0 : flashSpeedKhz(connection, launch);
     const programCmd = buildFlashProgramCommand(
         word,
-        flashSpeedKhz(connection, launch),
+        speedKhz,
         requiresFlashBounds(target) ? imageRanges({ file: snapshot }) : undefined,
         {
             explicitSpeed: Number(connection.adapterSpeedKhz) > 0,
@@ -145,6 +152,8 @@ async function executeOpenOcdFlashRun({
         ...(connection.adapterSerial !== undefined ? { adapterSerial: connection.adapterSerial } : {}),
         ...(connection.adapterBackend !== undefined ? { adapterBackend: connection.adapterBackend } : {}),
         ...(connection.cmsisDapQuirk !== undefined ? { cmsisDapQuirk: connection.cmsisDapQuirk } : {}),
+        ...(connection.dapPowerDownOnExit !== undefined ? { dapPowerDownOnExit: connection.dapPowerDownOnExit } : {}),
+        ...(connection.openocdFlashPreset !== undefined ? { openocdFlashPreset: connection.openocdFlashPreset } : {}),
         ...(connection.targetCheck !== undefined ? { targetCheck: connection.targetCheck } : {}),
         ...(connection.selectionIdentity !== undefined ? { selectionIdentity: connection.selectionIdentity } : {}),
         ...(connection.profile !== undefined ? { profile: connection.profile } : {}),
@@ -184,7 +193,8 @@ function createOpenOcdAgentFlashHandlers() {
                 target: params.target ?? configured.mcu,
                 transport: params.transport ?? configured.transport,
                 probeSerial: params.probeSerial ?? configured.probeSerial,
-                adapterSpeedKhz: params.adapterSpeedKhz ?? configured.adapterSpeedKhz
+                adapterSpeedKhz: params.adapterSpeedKhz ?? configured.adapterSpeedKhz,
+                openocdFlashPreset: params.openocdFlashPreset ?? configured.openocdFlashPreset ?? ""
             };
         },
         async prepareAgentIdentity(request, { forExecute, resolveLaunch, check, prepare, assertCurrent, onPrepared }) {
@@ -204,7 +214,8 @@ function createOpenOcdAgentFlashHandlers() {
                 openocd: connection.openocd,
                 probeSerial: connection.probeSerial,
                 selectionIdentity: connection.selectionIdentity,
-                adapterSpeedKhz: connection.adapterSpeedKhz
+                adapterSpeedKhz: connection.adapterSpeedKhz,
+                ...(connection.openocdFlashPreset ? { openocdFlashPreset: connection.openocdFlashPreset } : {})
             };
         },
         async executeAgentFlash({ request, prepared, snapshot, verify, resolveLaunch, check, run, assertCurrent }) {

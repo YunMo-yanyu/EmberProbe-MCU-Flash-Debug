@@ -6,6 +6,8 @@ const vscode = require("vscode");
 const { scenario } = require("../../helpers/scenario");
 const { checkMcpConnection } = require("../../../src/services/mcpConnectivity");
 const { createLivePanelHandler } = require("../../../src/controllers/livePanelRoutes");
+const { getLiveWatchContent } = require("../../../src/liveWatchView");
+const { getModernWebviewContent } = require("../../../src/modernView");
 const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
 const { StdioClientTransport } = require("@modelcontextprotocol/sdk/client/stdio.js");
 
@@ -14,6 +16,112 @@ async function waitFor(ready, label) {
     while (!ready()) {
         assert.ok(Date.now() < deadline, `Timed out waiting for ${label}`);
         await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+}
+
+// Run inside the actual Webview layout engine. jsdom has no glyph or overflow measurements.
+async function measureWatchCard(sidebar, columns) {
+    const item = { name: "uwTick", type: "u32", address: 536870912 };
+    const type = sidebar ? "sidebarWatchList" : "watchList";
+    const pointer = { ...item, name: "p", address: item.address + 4, isPointer: true, typeName: "volatile uint32_t *" };
+    const composite = {
+        name: "imu",
+        typeName: "MotorEncoderConfiguration_t",
+        address: item.address + 8,
+        isComposite: true,
+        size: 4,
+        compositeLayout: { kind: "struct", members: [{ name: "gain", offset: 0, byteSize: 4, watchType: "u32" }] }
+    };
+    const items = [item, pointer, composite, { ...composite, name: "configuration_sample_ticks", typeName: "Cfg" }];
+    // Live Watch chooses its column count from the outer pane before distributing the cards.
+    // Pin that width independently of the host window and allow for the gap between columns.
+    const pane = document.getElementById(sidebar ? "liveValues" : "valuePane");
+    function setWidth(width) {
+        const total = columns * width + (columns - 1) * 6;
+        pane.style.minWidth = pane.style.maxWidth = total + "px";
+    }
+    setWidth(310);
+    window.dispatchEvent(new MessageEvent("message", { data: { type, items } }));
+    if (sidebar) document.getElementById("liveValuesSection").open = true;
+    await document.fonts.load('650 19.8px "EmberProbe Source Code Pro"');
+    await document.fonts.ready;
+    const actualColumns = pane.querySelectorAll(".var-column").length || 1;
+    // In two columns the DOM contains the entire left stack before the right stack.
+    const card = (entry) => pane.querySelector(`[data-reorder-key="${entry.name}"]`);
+    const tick = card(item);
+    const cell = tick.querySelector(sidebar ? ".value-number" : ".var-value");
+    const name = tick.querySelector(sidebar ? ".value-name" : ".var-name");
+    const remove = tick.querySelector(sidebar ? ".watch-remove" : ".remove");
+    const rows = ["999", "1000", "1542977123", "-2147483648", "0"].map((text) => {
+        cell.textContent = text;
+        const label = name.getBoundingClientRect();
+        const value = cell.getBoundingClientRect();
+        const button = remove.getBoundingClientRect();
+        return {
+            text,
+            visible: value.width > 0 && cell.scrollWidth <= cell.clientWidth && name.scrollWidth <= name.clientWidth,
+            separate: label.right <= value.left && value.right <= button.left,
+            anchors: [label.left, value.right, value.top, button.left]
+        };
+    });
+    const labels = [];
+    function measureLabel(label, badge) {
+        const left = label.getBoundingClientRect();
+        const right = badge.getBoundingClientRect();
+        labels.push({
+            name: label.textContent,
+            type: badge.textContent,
+            fits: [label, badge].every((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth),
+            separate: left.right <= right.left
+        });
+    }
+    const pointerRow = card(pointer);
+    pointerRow.querySelector(sidebar ? ".value-number" : ".var-value").textContent = "0";
+    measureLabel(
+        pointerRow.querySelector(sidebar ? ".value-name" : ".var-name"),
+        pointerRow.querySelector(sidebar ? ".value-type" : ".member-type")
+    );
+    setWidth(410);
+    for (const head of pane.querySelectorAll(sidebar ? ".sb-comp-head" : ".comp-head")) {
+        measureLabel(
+            head.querySelector(sidebar ? ".sb-comp-name" : ".comp-name"),
+            head.querySelector(sidebar ? ".sb-comp-type" : ".comp-type")
+        );
+    }
+    return { rows, labels, columns: actualColumns };
+}
+
+async function checkWatchCard(sidebar, columns = 1) {
+    const panel = vscode.window.createWebviewPanel("emberprobe.layoutTest", "Watch layout", vscode.ViewColumn.Active, {
+        enableScripts: true
+    });
+    try {
+        let result;
+        panel.webview.onDidReceiveMessage((message) => {
+            if (message.type === "layoutResult") result = message;
+        });
+        const html = sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en");
+        const script = `<script>(${measureWatchCard})(${sidebar}, ${columns}).then(
+            layout => api.postMessage({type: "layoutResult", ...layout}),
+            error => api.postMessage({type: "layoutResult", error: String(error)})
+        )</script>`;
+        panel.webview.html = html.replace("</body>", () => script + "</body>");
+        await waitFor(() => result, "Watch card layout");
+        assert.ifError(result.error);
+        assert.strictEqual(result.columns, columns, "unexpected watch layout");
+        assert.strictEqual(result.labels.length, 3);
+        for (const label of result.labels) {
+            assert.ok(label.fits && label.separate, `name and type must share space: ${JSON.stringify(label)}`);
+        }
+        for (const row of result.rows) {
+            assert.ok(
+                row.visible && row.separate,
+                `uwTick must fit without overlap or ellipsis: ${JSON.stringify(row)}`
+            );
+            assert.deepStrictEqual(row.anchors, result.rows[0].anchors, `unstable alignment for ${row.text}`);
+        }
+    } finally {
+        panel.dispose();
     }
 }
 
@@ -41,6 +149,7 @@ async function run() {
         "mcu-vscode.rttSaveLog",
         "mcu-vscode.rttToggleTimestamps",
         "mcu-vscode.rttSelectChannels",
+        "mcu-vscode.rttFind",
         "mcu-vscode.rttClearTerminal",
         "mcu-vscode.checkOpenOcd",
         "mcu-vscode.installMcpServer",
@@ -102,7 +211,10 @@ async function run() {
     const settings = extension.packageJSON.contributes.configuration.flatMap((group) =>
         Object.entries(group.properties)
     );
-    assert.strictEqual(settings.length, 52);
+    assert.strictEqual(settings.length, 56);
+    assert.deepStrictEqual(config.get("trustedExternalFlash"), []);
+    assert.strictEqual(config.get("dapPowerDownOnExit"), false);
+    assert.strictEqual(config.get("openocdFlashPreset"), "");
     assert.strictEqual(config.get("nearDap.flashKeepAliveMs"), 30000);
     assert.strictEqual(config.get("backend"), "openocd");
     assert.strictEqual(config.get("probeRsChip"), "");
@@ -458,6 +570,21 @@ async function run() {
     const preludeModules = [...sidebarHtml.matchAll(/root\.(Ember\w+) = /g)].map((match) => match[1]);
     assert.ok(preludeModules.length >= 5);
     assert.strictEqual(new Set(preludeModules).size, preludeModules.length, "prelude modules are not repeated");
+    const rttXtermAsset = path.join(extension.extensionPath, "dist", "rttPanelXterm.js");
+    const rttXtermCss = path.join(extension.extensionPath, "dist", "rttPanelXterm.css");
+    const rttXtermEntry = path.join(extension.extensionPath, "scripts", "rtt-xterm-entry.js");
+    assert.ok(fs.existsSync(rttXtermAsset), "RTT xterm browser bundle is staged in dist");
+    assert.ok(fs.existsSync(rttXtermCss), "RTT xterm stylesheet is staged in dist");
+    if (fs.existsSync(rttXtermEntry)) {
+        const distMtime = Math.min(fs.statSync(rttXtermAsset).mtimeMs, fs.statSync(rttXtermCss).mtimeMs);
+        assert.ok(
+            distMtime >= fs.statSync(rttXtermEntry).mtimeMs,
+            "staged RTT xterm assets are fresher than their entry source"
+        );
+    }
+    await provider.rttPanel.reveal(true);
+    await waitFor(() => provider.rttPanel._ready, "RTT terminal webview ready");
+    console.log("✓ renders secured RTT xterm terminal Webview in Extension Host");
     // Activation may already have detected a USB debugger. A passive refresh must preserve it.
     const configuredDebugger = provider._context.workspaceState.get("mcu.debugger");
     const probes = await provider._connectedProbes.refresh();
@@ -577,6 +704,10 @@ async function run() {
     );
     await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
     console.log("✓ renders secured sidebar and live-watch Webviews");
+    await scenario("Sidebar uses spare space for long readings", () => checkWatchCard(true));
+    await scenario("Live Watch uses spare space for long readings", () => checkWatchCard(false));
+    await scenario("Two-column Live Watch keeps long readings and type labels aligned", () => checkWatchCard(false, 2));
+    console.log("✓ long watch values fit and remain right-aligned in both Webviews");
 }
 
 module.exports = { run };

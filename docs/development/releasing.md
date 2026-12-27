@@ -11,12 +11,18 @@ probe-rs 原生采样程序独立构建，不需要 Node 原生插件。安装 R
 开发环境也可在 VS Code 用户设置中将 `emberprobe.probeRsNativePath` 设为已构建程序的绝对路径。
 构建和 `npm run test:probe-rs` 会校验 crates.io 的 probe-rs 0.32.0 源码包 SHA-256，按顺序应用 CMSIS-DAP 与 AHB AP 缓存属性补丁，再比较构建缓存中的实际源码。直接运行 Cargo 前，用 `node scripts/prepare-probe-rs.js` 准备该源码。
 
+修改 `native/elf-core/`、`native/elf-wasm/` 或 `scripts/build-elf-wasm.js` 后，使用 Rust 1.100.0 和 `wasm32-unknown-unknown` 目标运行 `npm run build:elf-wasm`，再运行 `node scripts/verify-elf-wasm.js --check-sources`。将 `resources/elf-wasm/` 中更新的解析器、清单和许可声明随源码提交。原生 helper 的预构建缓存键覆盖共享核心的清单和源码。
+
+发布工作流下载本次 CI 构建并测试的 `tested-elf-wasm`，核对发布源码指纹、模块哈希、导入和内存限制，再按平台打包。每个 VSIX 内的解析器、清单及许可声明都必须与该产物逐字节一致。不同目录下独立重建的模块可能有不同哈希，请保留同一次工作流产物用于核对。
+
 常规构建使用仓库随附的 APM32 Flash 算法。修改 `native/probe-rs/apm32-flash.c` 后，使用 Arm GNU Toolchain 15.2.Rel1 运行 `node scripts/build-apm32-flash.js` 更新算法数据。加 `--check` 可复现并比较字节。`node scripts/build-apm32-flash.js --test` 使用主机 C 编译器执行寄存器模型测试，支持用 `CC` 指定编译器。
 CI 在 Windows x64、Linux x64 和 macOS ARM64 上构建及测试。Release 汇集产物并检查平台矩阵、哈希和 Linux 的 glibc 基线。
 `npm run package:platforms` 为每个目标创建独立暂存目录，恢复 Unix helper 的执行权限，并校验 VSIX 中的平台标记、包内字节和许可证。
 准备好三个平台的 helper、Windows 驱动组件及 Windows/Linux 的 Koffi 二进制后，也可在本地运行此命令并查看三份 VSIX 的字节数。
 
-每份包提供对应平台的 probe-rs helper。Windows 和 Linux 包还包含各自的 OpenOCD、XR-DAP 和采样计时器，Windows 包包含 libwdi 与驱动 helper。macOS ARM64 使用系统安装的 OpenOCD。其他平台可自行构建开发包。
+本地用 `npm run package` 生成 `dist/emberprobe.vsix`。它先运行一次 bundle，再按 `package.json` 的 `files` 清单把文件复制到临时目录，保留本机已有的各平台资源。VSCE 只扫描暂存目录，仍执行敏感信息检查。新增运行时文件时要更新清单。打包结束后自动清理临时目录。
+
+每份发布包提供对应平台的 probe-rs helper。Windows 和 Linux 包还包含各自的 OpenOCD、XR-DAP 和采样计时器，Windows 包包含 libwdi 与驱动 helper。macOS ARM64 使用系统安装的 OpenOCD。其他平台可自行构建开发包。
 CI 在各平台用隔离的 VS Code 配置安装开发 VSIX，验证扩展启动、helper 协议版本、完整性拒绝和缺包诊断。可用 `node test/e2e/runPackaged.js dist/emberprobe.vsix` 复跑。验证分平台包时传入文件和平台，例如 `node test/e2e/runPackaged.js dist/emberprobe-win32-x64.vsix win32-x64`。Linux 无桌面环境使用 `xvfb-run -a`。实板结果单独记录。
 
 本地运行 `npm run test:e2e` 或 `node test/e2e/runPackaged.js` 时，测试优先使用已安装的 VS Code，并隔离用户配置和扩展目录。Windows 会从 PATH 中的 `bin/code.cmd` 和常见安装目录查找，macOS 和 Linux 会检查常见安装目录。找不到时下载 CI 使用的 1.147.0。各工作区按版本和平台共用 `~/.cache/emberprobe/vscode`。本地可设置 `EMBERPROBE_VSCODE_VERSION=1.85.2` 等完整版本号来测试指定版本，取消该变量即可恢复自动选择。CI 始终使用固定版本。
@@ -36,7 +42,7 @@ node scripts/release.js 0.8.1 --date 2026-10-04
 node scripts/validate-release.js v0.8.1
 npm run check
 npm run quality
-git add package.json package-lock.json README.md README_ZH.md CHANGELOG.md
+git add package.json package-lock.json README.md README_EN.md CHANGELOG.md
 git commit -m "Release EmberProbe v0.8.1"
 git tag -a v0.8.1 -m "EmberProbe v0.8.1"
 git push origin master
@@ -57,7 +63,7 @@ node scripts/release.js --dev 0.9.5
 git add package.json package-lock.json
 ```
 
-`--dev` 仅更新 `package.json` 与 `package-lock.json`，将 `README.md`、`README_ZH.md` 与 `CHANGELOG.md` 保留在最近已发布的版本。非正式发布构建会通过 `src/buildInfo.js`（`officialRelease: false`）在侧栏自动显示为 `v<下一版本号> beta`。等到正式准备发布该版本时，再按常规步骤执行 `node scripts/release.js <版本号> --date YYYY-MM-DD` 同步全部五个文件并通过 `validate-release` 与 `check:release`。
+`--dev` 仅更新 `package.json` 与 `package-lock.json`，将 `README.md`、`README_EN.md` 与 `CHANGELOG.md` 保留在最近已发布的版本。非正式发布构建会通过 `src/buildInfo.js`（`officialRelease: false`）在侧栏自动显示为 `v<下一版本号> beta`。等到正式准备发布该版本时，再按常规步骤执行 `node scripts/release.js <版本号> --date YYYY-MM-DD` 同步全部五个文件并通过 `validate-release` 与 `check:release`。
 
 标签必须使用 `vX.Y.Z`，或下文的预发布格式 `vX.Y.Z-alpha.N` / `-beta.N` / `-rc.N`（N 从 1 开始），并与五个文件的版本引用一致；其他后缀（如 `-preview.1`、`-beta`、`+build.1`）会被拒绝。发布时不要在本地运行 `npm run package`；CI 构建并上传正式 VSIX，本地打包仅用于开发验证。
 
@@ -91,7 +97,7 @@ node scripts/release.js 0.9.0-beta.1 --date 2026-10-22
 node scripts/validate-release.js v0.9.0-beta.1
 npm run check
 npm run quality
-git add package.json package-lock.json README.md README_ZH.md CHANGELOG.md
+git add package.json package-lock.json README.md README_EN.md CHANGELOG.md
 git commit -m "Release EmberProbe v0.9.0-beta.1"
 git tag -a v0.9.0-beta.1 -m "EmberProbe v0.9.0-beta.1"
 git push origin master

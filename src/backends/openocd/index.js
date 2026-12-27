@@ -1,31 +1,35 @@
 "use strict";
 const { frontendConfiguration } = require("../../services/frontendSettings");
 
-const {
-    HARDWARE_FEATURES,
-    DEFAULT_SAMPLING_LIMITS,
-    backendError,
-    normalizeConnectionIdentity,
-    normalizeEndpoint
-} = require("../contract");
+const { HARDWARE_FEATURES, backendError, normalizeConnectionIdentity, normalizeEndpoint } = require("../contract");
 const { OpenOcdRttTransport } = require("./rttTransport");
 const { CACHE_KEYS } = require("../../cacheKeys");
 const { writeConnectionIdentity } = require("../../writeAuthorization");
 const { flashSpeedKhz, requiresFlashBounds } = require("../../hardware/openocdFlash");
 const { createOpenOcdAgentFlashHandlers } = require("../../hardware/openocdFlashExec");
 const { isTcpBackend } = require("../../hardware/probeSpeedPolicy");
-const { clampSamplingIntervalMs } = require("../../samplingFrequency");
+const { OPENOCD_SAMPLING_LIMITS, clampSamplingIntervalMs } = require("../../samplingFrequency");
 const openocdScripts = require("../../openocdScripts");
-const { normalizeAdapterSpeed, normalizeCmsisDapQuirk } = require("../../hardware/probeConnection");
+const {
+    normalizeAdapterSpeed,
+    normalizeCmsisDapQuirk,
+    normalizeDapPowerDownOnExit,
+    normalizeOpenOcdFlashPreset
+} = require("../../hardware/probeConnection");
 const { detectWorkspace } = require("../../autoDetect");
 const { prepareXrDapConnection, xrDapSessionConfig } = require("../../xrdapControllerHelper");
 const { withXrDapTarget } = require("../../services/xrdapTargetSession");
+const { prepareOpenOcdDeploymentIdentity } = require("./deployment");
+const { checkStldr } = require("./loaderCapability");
+const { deploymentError } = require("../../deployment/schema");
 
 const OPENOCD_SETTING_KEYS = Object.freeze([
     "openocdPath",
     "transport",
     "adapterSpeedKhz",
     "cmsisDapQuirk",
+    "dapPowerDownOnExit",
+    "openocdFlashPreset",
     "samplingAdapterSpeedKhz"
 ]);
 
@@ -140,7 +144,7 @@ function createOpenOcdSamplingFacet(host, currentConfig, sessionCtor) {
         workerFactoryId: "openocd",
         deferTemporaryTclPort: true,
         limits() {
-            return DEFAULT_SAMPLING_LIMITS;
+            return OPENOCD_SAMPLING_LIMITS;
         },
         /**
          * @param {any} connection
@@ -182,6 +186,7 @@ function createOpenOcdSamplingFacet(host, currentConfig, sessionCtor) {
             return {
                 ...reused,
                 backendId: "openocd",
+                limits: OPENOCD_SAMPLING_LIMITS,
                 port,
                 ...(overlayFallback.extraOptions || {})
             };
@@ -226,12 +231,26 @@ function createOpenOcdSamplingFacet(host, currentConfig, sessionCtor) {
                 adaptiveAdapterSpeed: ctx.adaptiveAdapterSpeed ?? "sampling",
                 cwd,
                 port,
-                intervalMs: clampSamplingIntervalMs(ctx.intervalMs, ctx.fallbackIntervalMs ?? 100)
+                limits: OPENOCD_SAMPLING_LIMITS,
+                intervalMs: clampSamplingIntervalMs(
+                    ctx.intervalMs,
+                    ctx.fallbackIntervalMs ?? 100,
+                    OPENOCD_SAMPLING_LIMITS.minIntervalMs,
+                    OPENOCD_SAMPLING_LIMITS.maxIntervalMs
+                )
             };
+        },
+        startupNotices(session) {
+            const stats = session?.stats?.();
+            if (!stats?.dcacheEnabled) return [];
+            return [{ key: "live.dcacheEnabled" }];
         },
         createSession(options, handlers, SessionCtor) {
             const Ctor = sessionCtor(SessionCtor);
-            return new Ctor({ backendId: "openocd", workerFactoryId: "openocd", ...options }, handlers);
+            return new Ctor(
+                { backendId: "openocd", workerFactoryId: "openocd", limits: OPENOCD_SAMPLING_LIMITS, ...options },
+                handlers
+            );
         }
     };
 }
@@ -239,16 +258,24 @@ function createOpenOcdSamplingFacet(host, currentConfig, sessionCtor) {
 function createOpenOcdFlashFacet(host, vscode) {
     return {
         supportsAgentFlash: true,
+        supportsExternalDeployment: true,
+        checkExternalLoader: () => checkStldr(vscode, host._context),
+        prepareDeploymentIdentity: (plan) => prepareOpenOcdDeploymentIdentity(host, plan),
         ...createOpenOcdAgentFlashHandlers(),
-        async prepareDownload({ elfPath, cwd, config, assertActive, assertOperationCurrent }) {
+        async prepareDownload({ elfPath, cwd, config, assertActive, assertOperationCurrent, deployment = undefined }) {
             const configuredExecutable = config.get("openocdPath", "openocd");
             const executable = await host._resolveOpenOcdPath(configuredExecutable);
             if (!executable) return { warnKey: "notice.openocdRequired" };
+            if (deployment?.plan?.loader) {
+                const supported = await checkStldr(vscode, host._context, undefined, executable);
+                if (!supported) throw deploymentError("deployment.externalBackend");
+            }
             const debuggerCfg =
+                deployment?.identity?.probe ||
                 host._context.workspaceState.get(CACHE_KEYS.debugger) ||
                 (await host._probeConnectionService.resolveProbe());
-            const mcuCore = host._context.workspaceState.get(CACHE_KEYS.mcuCore);
-            if (!elfPath || !debuggerCfg || !mcuCore) return { warnKey: "msg.configIncomplete" };
+            const mcuCore = deployment?.identity?.script || host._context.workspaceState.get(CACHE_KEYS.mcuCore);
+            if ((!elfPath && !deployment) || !debuggerCfg || !mcuCore) return { warnKey: "msg.configIncomplete" };
             let connection;
             return {
                 options: {
@@ -258,26 +285,39 @@ function createOpenOcdFlashFacet(host, vscode) {
                     transport: config.get("transport", "auto"),
                     probe: debuggerCfg,
                     target: mcuCore,
+                    ...(deployment ? { deployment } : {}),
                     prepare: async () => {
                         assertOperationCurrent?.();
+                        if (deployment) {
+                            const current = host._probeConnectionService.getConfig();
+                            if (
+                                current.mcu !== mcuCore ||
+                                (current.debugger && current.debugger !== debuggerCfg) ||
+                                (current.transport || "auto") !== deployment.identity.transport
+                            )
+                                throw deploymentError("deployment.changed");
+                        }
                         connection = await host._probeConnectionService.prepare(
                             { executable, probe: debuggerCfg, target: mcuCore },
-                            true
+                            !deployment
                         );
                         assertOperationCurrent?.();
                         return connection;
                     },
-                    onDownloaded: (image) =>
-                        host._firmwareRecord.record({
-                            ...image,
-                            connection: image.connection || { ...connection, probe: debuggerCfg, target: mcuCore }
-                        }),
+                    onDownloaded: (image) => {
+                        const conn = image.connection || { ...connection, probe: debuggerCfg, target: mcuCore };
+                        if (deployment) {
+                            return host._firmwareRecord.recordDeployment({ plan: deployment.plan, connection: conn });
+                        }
+                        return host._firmwareRecord.record({ ...image, connection: conn });
+                    },
                     assertActive,
                     cwd
                 },
                 onComplete: async () => {
                     if (connection && !host._downloadLease?.released)
                         await host._probeConnectionService.recordSuccess(connection);
+                    await deployment?.onSuccess?.();
                 }
             };
         },
@@ -395,7 +435,10 @@ function createOpenOcdRttFacet(host, currentConfig, sessionCtor) {
         },
         createOwnSession(options, handlers, SessionCtor) {
             const Ctor = sessionCtor(SessionCtor);
-            return new Ctor({ backendId: "openocd", workerFactoryId: "openocd", ...options }, handlers);
+            return new Ctor(
+                { backendId: "openocd", workerFactoryId: "openocd", limits: OPENOCD_SAMPLING_LIMITS, ...options },
+                handlers
+            );
         }
     };
 }
@@ -434,6 +477,8 @@ function createOpenOcdBackend(host, modules) {
             if (key === "rtos") return openocdScripts.normalizeRtos(value);
             if (key === "adapterSpeedKhz") return normalizeAdapterSpeed(value);
             if (key === "cmsisDapQuirk") return normalizeCmsisDapQuirk(value);
+            if (key === "dapPowerDownOnExit") return normalizeDapPowerDownOnExit(value);
+            if (key === "openocdFlashPreset") return normalizeOpenOcdFlashPreset(value);
             return value;
         },
         exclusivity: {

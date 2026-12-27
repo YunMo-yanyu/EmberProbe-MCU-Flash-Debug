@@ -118,6 +118,15 @@ const validator = new AjvJsonSchemaValidator();
         assert(schema("probe_select")(wireless).valid);
         assert(!schema("probe_select")({ ...wireless, xrdapAlias: "" }).valid);
         assert.deepStrictEqual(selectProbe.request(wireless), { method: "probe.select", params: wireless });
+        const preview = tools.TOOLS.find((tool) => tool.name === "deployment_plan");
+        assert.strictEqual(schema("deployment_plan")({ profile: "app-2", scope: "all" }).valid, true);
+        for (const invalid of [{ profile: "../escape" }, { scope: "erase" }, { file: "app.bin" }])
+            assert.strictEqual(schema("deployment_plan")(invalid).valid, false);
+        assert.strictEqual(tools.annotations(preview).readOnlyHint, true);
+        assert.deepStrictEqual(preview.request({ profile: "app" }), {
+            method: "deployment.plan",
+            params: { profile: "app" }
+        });
         assert.strictEqual(schema("flash_program")({ transport: "usb" }).valid, false);
         assert.strictEqual(schema("flash_program")({ probeSerial: "0001A" }).valid, true);
         assert.strictEqual(schema("flash_verify")({ remember: true }).valid, false, "verification never remembers");
@@ -173,6 +182,18 @@ const validator = new AjvJsonSchemaValidator();
         assert.match(tool("rtt_read").description, /reset.*cursor no longer applies/);
         assert.match(tool("rtt_read").description, /droppedBytes.*evicted/);
         assert.ok(INSTRUCTIONS.includes("rtt_status"));
+    });
+
+    await scenario("Allow high-rate persistent sampling through the MCP schema and request mapper", () => {
+        const control = tools.TOOLS.find((item) => item.name === "sampling_control");
+        const check = validator.getValidator(control.inputSchema);
+        for (const intervalMs of [0.01, 0.05, 0.1, 5, 10000]) {
+            const args = { action: "start", intervalMs };
+            assert.ok(check(args).valid, String(intervalMs));
+            assert.deepStrictEqual(control.request(args), { method: "sampling.start", params: { intervalMs } });
+        }
+        for (const intervalMs of [0, 0.009, 10001])
+            assert.strictEqual(check({ action: "start", intervalMs }).valid, false);
     });
 
     await scenario("Expose shared sampling, chart and RTT controls with bounded arguments", () => {

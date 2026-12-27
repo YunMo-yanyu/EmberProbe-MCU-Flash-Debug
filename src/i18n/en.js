@@ -1,6 +1,9 @@
 "use strict";
 
+const fft = require("./fft");
 const nearDap = require("./nearDap");
+const preFlashBuild = require("./preFlashBuild");
+const deployment = require("./deployment");
 
 module.exports = Object.freeze({
     "sb.dataWrite": "Break on Value Change",
@@ -251,11 +254,10 @@ module.exports = Object.freeze({
     "lw.yManual": "Y manual",
     "lw.yAutoCenter": "Y auto center",
     "lw.yAutoFill": "Y auto fit",
+    "lw.archiveUsageTitle": "Sampling archive disk usage / limit",
     "lw.chartNavigation":
         "Waveform: scroll to zoom, drag to pan; focus the chart and press Ctrl or Command plus Z to restore the previous view",
     "lw.viewFrozen": "Frozen",
-    "lw.viewFollowing": "Following latest",
-    "lw.viewHistory": "Viewing history",
     "lw.seriesOptions": "Curve options",
     "lw.onlyThis": "Show only this",
     "lw.curveColor": "Curve color",
@@ -354,6 +356,7 @@ module.exports = Object.freeze({
     "notice.groupShow": "Show",
     "notice.groupHide": "Hide",
     "notice.downloadFailed": "Firmware download failed",
+    "notice.buildFailed": "Build failed",
     "notice.debugFailed": "Debugging failed to start",
     "notice.attachFailed": "Attach debugging failed",
     "notice.selectElfFailed": "Could not select the ELF file",
@@ -425,6 +428,17 @@ module.exports = Object.freeze({
     "rtt.panel.rawHint":
         "Typing in the output area sends keystrokes to the target immediately. Input appears only if the firmware echoes it.",
     "rtt.panel.channelStopped": "This channel stopped; it shows the output from before",
+    "rtt.search.placeholder": "Find in current channel",
+    "rtt.search.caseSensitive": "Match Case",
+    "rtt.search.wholeWord": "Match Whole Word",
+    "rtt.search.regex": "Use Regular Expression",
+    "rtt.search.prev": "Previous Match (Shift+Enter)",
+    "rtt.search.next": "Next Match (Enter)",
+    "rtt.search.close": "Close (Esc)",
+    "rtt.search.noResults": "No results",
+    "rtt.search.count": "{current}/{total}",
+    "rtt.link.followHint": "{mod}+click to open",
+    "rtt.link.pickFile": "Select workspace file to open",
     "rtt.op.download": "flashing",
     "rtt.op.liveWatch": "live watch",
     "rtt.op.debug": "debugging",
@@ -500,6 +514,11 @@ module.exports = Object.freeze({
     "rtt.err.parse": "OpenOCD's RTT channel list could not be parsed",
     "rtt.err.cancelled": "The RTT start was cancelled",
     "rtt.err.unknownChannel": "None of the selected RTT up channels are configured in the firmware",
+    "rtt.err.defmtElfRequired": "Select a firmware ELF before starting a defmt RTT channel",
+    "rtt.err.defmtHelperUnavailable": "The bundled emberprobe-probe-rs helper is required to decode defmt RTT streams",
+    "rtt.err.defmtHelperOld": "Update the emberprobe-probe-rs helper to decode defmt RTT streams",
+    "rtt.err.defmtTableMissing": "The selected ELF does not contain a .defmt section",
+    "rtt.err.defmtInitFailed": "Failed to initialize the defmt RTT decoder",
     "svd.statusFailed": "Setup failed",
     "sb.writeFailTitle": "Writing {name} failed",
     "sb.writeVerifiedTitle": "Write verified for {name}",
@@ -691,6 +710,8 @@ module.exports = Object.freeze({
     "sb.resizeHint": "Drag up/down to resize the variable list",
     "sb.resizePeripheralHint": "Drag up/down to resize the peripheral list",
     "sb.githubRepo": "Open GitHub repository",
+    "sb.extensionUpdate": "EmberProbe v{version} is available",
+    "sb.viewUpdate": "View update",
     "sb.download": "Flash",
     "sb.footConnecting": "Connecting to the extension service…",
     "sb.extNotConnected": "Extension service not connected",
@@ -875,6 +896,7 @@ module.exports = Object.freeze({
     "lw.exportFailed": "CSV export failed: {msg}",
     "lw.currentValues": "Current Values",
     "lw.varListEmpty": "Import or add variables by name",
+    ...fft.en,
     "lw.history": "History",
     "lw.points": "{n} displayed points",
     "lw.chartEmpty": "Curves will appear here after sampling starts",
@@ -1021,6 +1043,7 @@ module.exports = Object.freeze({
     "msg.downloadRefreshFailed":
         "Firmware flashed, but ELF variables and memory information could not refresh: {error}",
     "msg.downloadSamplingFailed": "Firmware flashed, but sampling could not restart automatically: {error}",
+    ...preFlashBuild.en,
     "msg.commandNotRegistered": "Command {cmd} is not registered",
     "msg.autoDoneWith": "Auto-detection complete — {found}",
     "msg.autoNone": "Could not auto-detect the configuration; please choose manually",
@@ -1067,6 +1090,7 @@ module.exports = Object.freeze({
     "live.xrdapReadRecovering": "XR-DAP reads keep failing. Reconnecting to the probe and restarting sampling…",
     "live.xrdapReadFailed": "XR-DAP reads failed and automatic recovery was unsuccessful. Sampling stopped.",
     "live.xrdapProbeStopped": "The XR-DAP probe stopped sampling.",
+    "live.dcacheEnabled": "Target D-Cache is enabled: live reads bypass the cache and may show stale RAM values",
     "live.expandToSample": "Sampling starts when a watched variable is expanded",
     "live.notReady":
         'OpenOCD not ready: run "EmberProbe: Check OpenOCD Environment" from the command palette to check the environment or select a usable path',
@@ -1082,11 +1106,21 @@ module.exports = Object.freeze({
     "mcp.client.claude": "Claude Code",
     "mcp.client.codex": "Codex",
     "mcp.client.gemini": "Gemini CLI",
+    "mcp.client.grokbuild": "Grok Build",
     "mcp.client.opencode": "OpenCode",
     "mcp.client.cursor": "Cursor",
     "mcp.client.antigravity": "Antigravity",
+    "mcp.client.copilotCli": "GitHub Copilot CLI",
     "mcp.client.dsh": "DeepSeek Harness (DSH)",
+    "mcp.client.kimi": "Kimi Code",
+    "mcp.client.mcode": "MiniMax Code",
     "mcp.client.workbuddy": "WorkBuddy",
+    "mcp.client.codebuddy": "CodeBuddy CLI",
+    "mcp.client.hermes": "Hermes Agent",
+    "mcp.client.pi": "Pi",
+    "mcp.client.omp": "Oh My Pi",
+    "mcp.client.zcode": "ZCode",
+    "mcp.client.qoder": "Qoder CLI",
     "mcp.client.json": "Other clients",
     "mcp.method.cursor": "Open the Cursor install link",
     "mcp.method.json": "Copy mcpServers JSON to the clipboard",
@@ -1136,6 +1170,26 @@ module.exports = Object.freeze({
         "WorkBuddy configuration copied. Merge mcpServers.emberprobe into the active WorkBuddy MCP configuration, then enable EmberProbe in Connectors.",
     "mcp.configCopied.dsh":
         "DSH configuration copied: save as emberprobe.cordis.yml and run dsh web --patch <file-path>; enable Agent access for this workspace in EmberProbe",
+    "mcp.configCopied.grokbuild":
+        "Grok Build TOML copied: merge mcp_servers.emberprobe into ~/.grok/config.toml, preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.copilotCli":
+        "GitHub Copilot CLI JSON copied: merge mcpServers.emberprobe into $COPILOT_HOME/mcp-config.json (default ~/.copilot/mcp-config.json), preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.kimi":
+        "Kimi Code JSON copied: merge mcpServers.emberprobe into $KIMI_CODE_HOME/mcp.json (default ~/.kimi-code/mcp.json), preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.mcode":
+        "MiniMax Code JSON copied: merge mcpServers.emberprobe into ~/.minimax/mcp.json (or MINIMAX_DATA_DIR/mcp.json), preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.codebuddy":
+        "CodeBuddy CLI JSON copied: merge mcpServers.emberprobe into your active ~/.codebuddy/.mcp.json, mcp.json, or ~/.codebuddy.json, preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.hermes":
+        "Hermes Agent YAML copied: merge mcp_servers.emberprobe into Hermes config.yaml (default ~/.hermes/config.yaml, or %LOCALAPPDATA%\\hermes\\config.yaml on Windows), preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.pi":
+        "Pi JSON copied: merge mcpServers.emberprobe into ~/.pi/agent/mcp.json (or $PI_CODING_AGENT_DIR/mcp.json), preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.omp":
+        "Oh My Pi JSON copied: merge mcpServers.emberprobe into your active mcp.json (default ~/.omp/agent/mcp.json), preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.zcode":
+        "ZCode JSON copied: merge mcp.servers.emberprobe into ~/.zcode/cli/config.json, preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.qoder":
+        "Qoder CLI JSON copied: merge mcpServers.emberprobe into ~/.qoder/settings.json or ~/.qoder-cn/settings.json, preserving other entries. Enable Agent access in EmberProbe",
     "live.elfFirst": "Select an ELF firmware in the sidebar first",
     "live.elfReadFail": "Cannot read ELF: {path}",
     "live.elfTooLarge": "ELF exceeds the {limit} MiB safety limit and was not parsed: {path}",
@@ -1198,8 +1252,8 @@ module.exports = Object.freeze({
     "elfDiag.pending": "Too many ELF layout requests are pending.",
     "elfDiag.elfSmall": "The file is too small to be a valid ELF.",
     "elfDiag.elfMagic": "The ELF file signature is invalid.",
-    "elfDiag.elf32": "Only 32-bit ELF files (Cortex-M) are supported.",
-    "elfDiag.elfEndian": "Only little-endian ELF files (Cortex-M) are supported.",
+    "elfDiag.elf32": "Only 32-bit ELF files are supported.",
+    "elfDiag.elfEndian": "Only little-endian ELF files are supported.",
     "elfDiag.elfSections": "The ELF section table is missing. Use an unstripped Debug build.",
     "elfDiag.elfSectionBounds": "The ELF section table is out of bounds or its entry size is invalid.",
     "elfDiag.elfSymbols": "No symbol table was found. Use an unstripped Debug build.",
@@ -1233,7 +1287,8 @@ module.exports = Object.freeze({
     "elfDiag.compressedLarge": "Compressed DWARF section {section} exceeds the size limit.",
     "elfDiag.compressedSize": "Compressed DWARF section {section} has a size mismatch.",
     "elfDiag.legacySection": "Legacy compressed DWARF section {section} is truncated.",
-    "elfDiag.machine": "ELF target architecture {value} is not ARM; parsing may be inaccurate.",
+    "elfDiag.machine":
+        "ELF target architecture {value} is not supported (only 32-bit ARM, RISC-V, and Xtensa are supported); parsing may be inaccurate.",
     "elfDiag.compression": "DWARF section {section} uses unsupported compression type {value}.",
     "elfDiag.budget.abbreviation": "DWARF abbreviation budget exceeded.",
     "elfDiag.budget.abbreviation_attribute": "DWARF abbreviation attribute budget exceeded.",
@@ -1439,5 +1494,6 @@ module.exports = Object.freeze({
     "err.BACKEND_NOT_FOUND": "The requested hardware backend is not available.",
     "err.ENDPOINT_INVALID": "The debug probe endpoint address is invalid.",
     ...require("./xrdap").en,
-    ...nearDap.en
+    ...nearDap.en,
+    ...deployment.en
 });

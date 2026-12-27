@@ -5,10 +5,61 @@ const { cleanWindowsPath } = require("../validation");
 const { CACHE_KEYS } = require("../cacheKeys");
 const { COMMAND_FAILURE_TITLES } = require("./noticeService");
 const { toUiError } = require("./errorEnvelope");
+const { isBuildBeforeFlashEnabled, isBuildRunning, runPreFlashBuild } = require("./preFlashBuild");
+const { ACTIVE_PROFILE_KEY } = require("./deploymentController");
 
-// The sidebar's program command: stops sampling, programs the selected ELF through FlashService while holding the
-// download lease, then refreshes the ELF bindings and resumes sampling that was running. host is the
-// MainViewProvider.
+function checkDownloadBusy(host, notify, warn) {
+    // A second click while flashing must not replace the running download's progress.
+    if (host._downloadRunning) {
+        host._notices.notify("flash", "download-busy", { level: "warning", key: "msg.downloadBusy" });
+        return true;
+    }
+    if (
+        host.debugLaunch.starting ||
+        host._debugBridge.hasAnySession ||
+        isSupportedDebugSession(host.debugLaunch.liveSession())
+    ) {
+        warn("msg.debugBusyForDownload");
+        return true;
+    }
+    if (host._agentOps.readRunning) {
+        warn("msg.agentReadBusy");
+        return true;
+    }
+    if (host._chipInfoRunning) {
+        warn("msg.chipBusyForDownload");
+        return true;
+    }
+    if (host._sampling.starting) {
+        warn("msg.liveBusyForDownload");
+        return true;
+    }
+    return false;
+}
+
+// A build may replace the bytes at the selected path. It must not redirect the download.
+function buildSelection(host, vscode) {
+    const state = host._context.workspaceState;
+    const config = frontendConfiguration(vscode);
+    const fallback = host._backendRouter ? null : host._samplingConfiguration;
+    return JSON.stringify([
+        state.get(CACHE_KEYS.elfPath),
+        state.get(CACHE_KEYS.mcuCore),
+        state.get(CACHE_KEYS.debugger),
+        state.get(CACHE_KEYS.nearDapSelection),
+        state.get(ACTIVE_PROFILE_KEY),
+        host._probeConnectionService?.getSuccessfulConnection?.(),
+        config.get("probeSerial", ""),
+        config.get("probeRsChip", ""),
+        config.get("probeRsTargetDescription", ""),
+        fallback?.currentGeneration?.(),
+        fallback?.status?.()?.backend
+    ]);
+}
+
+// The sidebar's program command: stops sampling, programs the selected ELF (or active deployment profile)
+// through FlashService while holding the download lease, then refreshes the ELF bindings and resumes
+// sampling that was running. host is the MainViewProvider.
 async function runDownload(host, vscode, resource) {
     const cmd = "mcu-vscode.download";
     const notify = (notice) => host._notices.notify("flash", cmd, notice);
@@ -16,9 +67,9 @@ async function runDownload(host, vscode, resource) {
         notify({ level: "warning", key, params });
         return false;
     };
-    const fail = (error, detail = "") => {
+    const fail = (error, detail = "", titleKey = /** @type {string} */ (COMMAND_FAILURE_TITLES[cmd])) => {
         console.error("Programming failed:", error.message);
-        notify({ level: "error", titleKey: COMMAND_FAILURE_TITLES[cmd], error, detail });
+        notify({ level: "error", titleKey, error, detail });
         throw error;
     };
     const router = host._backendRouter;
@@ -29,27 +80,81 @@ async function runDownload(host, vscode, resource) {
     } catch (error) {
         return fail(error);
     }
-    // A second click while flashing must not replace the running download's progress.
-    if (host._downloadRunning) {
-        host._notices.notify("flash", "download-busy", { level: "warning", key: "msg.downloadBusy" });
+    if (isBuildRunning(host)) {
+        host._notices.notify("flash", "download-busy", { level: "warning", key: "flash.buildBusy" });
         return false;
     }
-    if (
-        host.debugLaunch.starting ||
-        host._debugBridge.hasAnySession ||
-        isSupportedDebugSession(host.debugLaunch.liveSession())
-    )
-        return warn("msg.debugBusyForDownload");
-    if (host._agentOps.readRunning) return warn("msg.agentReadBusy");
-    if (host._chipInfoRunning) return warn("msg.chipBusyForDownload");
-    if (host._sampling.starting) return warn("msg.liveBusyForDownload");
+    if (checkDownloadBusy(host, notify, warn)) return false;
+
+    // Cheap static deployment preflight BEFORE pre-flash CMake build, so config errors or untrusted
+    // external loaders fail fast instead of wasting a full compile cycle.
+    let deploymentPreflight = null;
+    if (host._deploymentController) {
+        try {
+            deploymentPreflight = await host._deploymentController.preflightForFlash(flashResolved?.facet, resource);
+        } catch (error) {
+            return fail(error);
+        }
+        if (deploymentPreflight?.cancelled) return null;
+    }
+
+    const build = isBuildBeforeFlashEnabled(vscode);
+    const selection = build ? buildSelection(host, vscode) : null;
+    const assertSelection = () => {
+        if (flashResolved) router.assertOperationCurrent(flashResolved, "flash");
+        else host._samplingConfiguration?.assertAvailable("flash");
+        // A single-ELF download must not outlive a switch to pending or active deployment.
+        if (
+            (!deploymentPreflight &&
+                host._deploymentController &&
+                host._context.workspaceState.get(ACTIVE_PROFILE_KEY)) ||
+            (build && selection !== buildSelection(host, vscode))
+        )
+            throw Object.assign(new Error(host._t("flash.selectionChanged")), {
+                code: "PROBE_CONFIGURATION_CHANGED",
+                i18nKey: "flash.selectionChanged"
+            });
+    };
+    if (build) {
+        const elfPath = host._context.workspaceState.get(CACHE_KEYS.elfPath);
+        const cleanElfPath = elfPath ? cleanWindowsPath(elfPath) : "";
+        notify({ level: "info", busy: true, key: "flash.building" });
+        try {
+            await runPreFlashBuild({ host, vscode, elfPath: cleanElfPath });
+        } catch (error) {
+            host._notices.clear("flash", "download-busy");
+            return fail(error, "", "notice.buildFailed");
+        }
+        try {
+            assertSelection();
+        } catch (error) {
+            return fail(error);
+        }
+        if (checkDownloadBusy(host, notify, warn)) return false;
+    }
+
+    // Build exact post-build deployment plan, resolve probe/target identity, and run tiered confirmation.
+    let deployment = null;
+    if (deploymentPreflight && host._deploymentController) {
+        try {
+            deployment = await host._deploymentController.prepareFlashDeployment(
+                deploymentPreflight,
+                flashResolved?.facet
+            );
+        } catch (error) {
+            return fail(error);
+        }
+        if (!deployment) return null;
+    }
+
     const backend = flashResolved?.backend.id || host._samplingConfiguration?.status?.()?.backend || "openocd";
     const config = frontendConfiguration(vscode);
     // Refuse before RTT and live watch are interrupted: a download that cannot reserve the probe changes nothing.
     try {
         host._probeCoordinator.assertAvailable("download", ["rtt", "liveWatch"]);
         // Check local prerequisites before stopping sampling, yielding RTT or reporting progress.
-        if (host._context.workspaceState.get(CACHE_KEYS.elfPath)) flashResolved?.facet?.assertDownloadReady?.();
+        if (deployment || host._context.workspaceState.get(CACHE_KEYS.elfPath))
+            flashResolved?.facet?.assertDownloadReady?.();
     } catch (error) {
         if (error?.code === "PROBE_BUSY") return warn("msg.probeBusyForDownload");
         if (error?.code === "PROBE_SELECTION_REQUIRED") host._connectedProbes.reveal();
@@ -82,16 +187,16 @@ async function runDownload(host, vscode, resource) {
             notify({ level: "info", busy: true, key: event.key, params: event.params, message: text });
     };
     try {
-        if (flashResolved) router.assertOperationCurrent(flashResolved, "flash");
+        assertSelection();
         const elfPath = host._context.workspaceState.get(CACHE_KEYS.elfPath);
         const cleanElfPath = elfPath ? cleanWindowsPath(elfPath) : "";
         const { cwd } = host._commandContext(resource);
         const assertActive = () => {
-            if (flashResolved) router.assertOperationCurrent(flashResolved, "flash");
-            else host._samplingConfiguration?.assertAvailable("flash");
+            assertSelection();
+            deployment?.assertCurrent?.();
             if (downloadLease.released || host._debugBridge.hasAnySession)
                 throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
-            if (host._context.workspaceState.get(CACHE_KEYS.elfPath) !== elfPath)
+            if (!deployment && host._context.workspaceState.get(CACHE_KEYS.elfPath) !== elfPath)
                 throw Object.assign(new Error("The selected ELF changed"), {
                     code: "PROBE_CONFIGURATION_CHANGED"
                 });
@@ -102,6 +207,7 @@ async function runDownload(host, vscode, resource) {
                     elfPath: cleanElfPath,
                     cwd,
                     config,
+                    deployment,
                     assertActive,
                     assertOperationCurrent: () => router.assertOperationCurrent(flashResolved, "flash")
                 });
@@ -110,35 +216,51 @@ async function runDownload(host, vscode, resource) {
                 await flashResolved.facet.download(prepared.options, onProgress);
                 await prepared.onComplete?.();
             } else {
-                if (!elfPath) return warn("msg.configIncomplete");
+                if (!elfPath && !deployment) return warn("msg.configIncomplete");
                 await flashResolved.facet.download(
                     {
                         backend: flashResolved.backend.id,
                         elf: cleanElfPath,
                         cwd,
-                        onDownloaded: (image) => host._firmwareRecord.record(image),
+                        ...(deployment ? { deployment } : {}),
+                        onDownloaded: (image) =>
+                            deployment
+                                ? host._firmwareRecord.recordDeployment({
+                                      plan: deployment.plan,
+                                      connection: image.connection
+                                  })
+                                : host._firmwareRecord.record(image),
                         assertActive
                     },
                     onProgress
                 );
+                await deployment?.onSuccess?.();
             }
             downloaded = true;
             notify({ level: "success", key: "msg.downloadSuccess" });
             return true;
         }
         if (host._flashService?.native?.supportsDownload?.({ backend })) {
-            if (!elfPath) return warn("msg.configIncomplete");
+            if (!elfPath && !deployment) return warn("msg.configIncomplete");
             await host._flashService.download(
                 vscode,
                 {
                     backend,
                     elf: cleanElfPath,
                     cwd,
-                    onDownloaded: (image) => host._firmwareRecord.record(image),
+                    ...(deployment ? { deployment } : {}),
+                    onDownloaded: (image) =>
+                        deployment
+                            ? host._firmwareRecord.recordDeployment({
+                                  plan: deployment.plan,
+                                  connection: image.connection
+                              })
+                            : host._firmwareRecord.record(image),
                     assertActive
                 },
                 onProgress
             );
+            await deployment?.onSuccess?.();
             downloaded = true;
             notify({ level: "success", key: "msg.downloadSuccess" });
             return true;
@@ -147,10 +269,11 @@ async function runDownload(host, vscode, resource) {
         const executable = await host._resolveOpenOcdPath(configuredExecutable);
         if (!executable) return warn("notice.openocdRequired");
         const debuggerCfg =
+            deployment?.identity?.probe ||
             host._context.workspaceState.get(CACHE_KEYS.debugger) ||
             (await host._probeConnectionService.resolveProbe());
-        const mcuCore = host._context.workspaceState.get(CACHE_KEYS.mcuCore);
-        if (!elfPath || !debuggerCfg || !mcuCore) return warn("msg.configIncomplete");
+        const mcuCore = deployment?.identity?.script || host._context.workspaceState.get(CACHE_KEYS.mcuCore);
+        if ((!elfPath && !deployment) || !debuggerCfg || !mcuCore) return warn("msg.configIncomplete");
         let connection;
         const downloadOptions = {
             executable,
@@ -159,23 +282,26 @@ async function runDownload(host, vscode, resource) {
             transport: config.get("transport", "auto"),
             probe: debuggerCfg,
             target: mcuCore,
+            ...(deployment ? { deployment } : {}),
             prepare: async () => {
                 connection = await host._probeConnectionService.prepare(
                     { executable, probe: debuggerCfg, target: mcuCore },
-                    true
+                    !deployment?.identity?.probeSerial
                 );
                 return connection;
             },
-            onDownloaded: (image) =>
-                host._firmwareRecord.record({
-                    ...image,
-                    connection: image.connection || { ...connection, probe: debuggerCfg, target: mcuCore }
-                }),
+            onDownloaded: (image) => {
+                const conn = image.connection || { ...connection, probe: debuggerCfg, target: mcuCore };
+                return deployment
+                    ? host._firmwareRecord.recordDeployment({ plan: deployment.plan, connection: conn })
+                    : host._firmwareRecord.record({ ...image, connection: conn });
+            },
             assertActive,
             cwd
         };
         await host._flashService.download(vscode, downloadOptions, onProgress);
         if (connection && !host._downloadLease?.released) await host._probeConnectionService.recordSuccess(connection);
+        await deployment?.onSuccess?.();
         downloaded = true;
         notify({ level: "success", key: "msg.downloadSuccess" });
         return true;

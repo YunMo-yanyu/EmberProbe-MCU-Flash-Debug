@@ -223,6 +223,7 @@ const openocdCard = window.EmberProbeOpenocdCard?.create({
     initialUsesLegacyHealth: window.__BACKEND_INITIAL__?.usesLegacyHealthChannel
 });
 const memoryView = window.EmberProbeMemoryView?.create({ api, t, uiState });
+const bootloaderView = window.EmberProbeBootloaderView?.create({ api, t, flashNotices: noticeArea("flash") });
 const agentControls = EmberProbeAgentControls.create({ document, api, state, setNotice, t });
 const easterEgg = window.EmberProbeSidebarEasterEgg?.create({ document, version: window.__APP_VERSION__, t });
 const mcuConfigSection = document.getElementById("mcuConfigSection");
@@ -248,6 +249,7 @@ function renderBackendStatus(backend) {
     dataBreakpoints.renderBackend(backend);
     openocdCard?.onBackendStatus?.(backend);
     rtosView?.onBackend?.(backend);
+    bootloaderView?.onBackend?.(backend);
 }
 for (const id of [
     "mcuConfigSection",
@@ -511,6 +513,7 @@ function rerenderDynamic() {
     peripheralView?.render();
     rtosView?.render();
     memoryView?.render();
+    bootloaderView?.render();
     easterEgg?.render();
     if (chipHasData && lastChipInfo) renderChip(lastChipInfo);
     for (const area of Object.values(notices)) area.relocalize();
@@ -726,7 +729,7 @@ function sbCompositeRow(sym, arrow, on) {
     );
     const ty = document.createElement("span");
     ty.className = "available-type";
-    ty.textContent = sym.typeName || t("lw.unknownType");
+    ty.textContent = ty.title = sym.typeName || t("lw.unknownType");
     row.append(wrap, ty);
     nm.onclick = () => {
         if (!sym.compositeLayout && !sym.runtimeLayout) return arrow.click();
@@ -760,7 +763,7 @@ function sbLeafRow(lf) {
     cell.appendChild(ln);
     const lty = document.createElement("span");
     lty.className = "available-type";
-    lty.textContent =
+    lty.textContent = lty.title =
         (lf.isPointer || lf.isReference ? lf.typeName : lf.type) || (lf.isComposite ? t("lw.compositeType") : "");
     lb.append(cell, lty);
     lb.onclick = () => sbToggle(leafEntry);
@@ -797,12 +800,13 @@ function sbScalarRow(sym, already) {
     cell.appendChild(n);
     const ty = document.createElement("span");
     ty.className = "available-type";
-    ty.textContent = sym.typeName || sym.watchType || t("sb.composite");
+    ty.textContent = ty.title = sym.typeName || sym.watchType || t("sb.composite");
     b.append(cell, ty);
     if (!noLayout) b.onclick = () => sbToggleAvailable(sym);
     return b;
 }
 function renderAvailable() {
+    if (variablePicker.deferRender(renderAvailable)) return;
     EmberProbeRuntime.renderElfDiagnostics(
         document.getElementById("availableDiagnostics"),
         variableWarnings,
@@ -939,9 +943,7 @@ function sbRenderComposite(item, box) {
     EmberProbeRuntime.renderVariableName(nm, valueTree.compositeTitle(item), item.name);
     const ty = document.createElement("span");
     ty.className = "sb-comp-type";
-    ty.textContent = valueTree.compositeType(item);
-    const sp = document.createElement("span");
-    sp.className = "sb-comp-sp";
+    ty.textContent = ty.title = valueTree.compositeType(item);
     const rm = document.createElement("button");
     rm.className = "watch-remove";
     rm.textContent = "\u2715";
@@ -954,7 +956,7 @@ function sbRenderComposite(item, box) {
         saveSideWatch();
         saveSbUi();
     };
-    head.append(arrow, nm, ty, sp, rm);
+    head.append(arrow, nm, ty, rm);
     const body = document.createElement("div");
     body.className = "sb-body";
     head.onclick = () => {
@@ -1316,11 +1318,17 @@ window.EmberProbeMessages.connect(window, {
         pin.hidden = !label;
         pin.textContent = label ? t("radio.workspace") + " · " + label : "";
     },
+    buildBeforeFlashStatus: (m) => memoryView?.receiveBuildBeforeFlash?.(m),
+    deploymentState: (m) => bootloaderView?.receive(m),
     initSuccess: () => setStat("ready", "sb.ready"),
     ...agentControls.routes,
     agentAccess: (m) => renderAgentAccess(m),
     ...openocdCard?.routes,
     notice: function (m) {
+        if (m.area === "flash" && bootloaderView?.mergePartitionError(m.notice)) {
+            clearNotice(m.area, m.id);
+            return;
+        }
         setNotice(m.area, m.id, window.EmberProbeNotice.hostNotice(m.notice));
         if (m.area === "rtt" && (m.notice?.level === "error" || m.notice?.level === "warning")) rttView?.reveal();
     },
@@ -1497,6 +1505,7 @@ window.EmberProbeMessages.connect(window, {
         probeTargetScan = !!m.operations?.targetScan;
         state.probeOperationActive = !!m.debugSessionActive || Object.values(m.operations || {}).some(Boolean);
         setProbeDriverBusy(probeDriverBusy);
+        bootloaderView?.setBusy?.(state.probeOperationActive);
         renderBackendStatus(m.backend);
     },
     backendStatus: renderBackendStatus,

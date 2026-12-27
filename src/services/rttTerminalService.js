@@ -79,7 +79,12 @@ const RTT_ERROR_KEYS = Object.freeze({
     PROBE_CONNECTION_BUSY_TIMEOUT: "rtt.err.targetBudget",
     LIVE_READ_CANCELLED: "rtt.err.cancelled",
     RTT_XRDAP_UNSUPPORTED: "rtt.err.xrdapUnsupported",
-    XRDAP_UNSUPPORTED_FIRMWARE: "rtt.err.xrdapFirmware"
+    XRDAP_UNSUPPORTED_FIRMWARE: "rtt.err.xrdapFirmware",
+    RTT_DEFMT_ELF_REQUIRED: "rtt.err.defmtElfRequired",
+    RTT_DEFMT_HELPER_UNAVAILABLE: "rtt.err.defmtHelperUnavailable",
+    RTT_DEFMT_HELPER_OLD: "rtt.err.defmtHelperOld",
+    RTT_DEFMT_TABLE_MISSING: "rtt.err.defmtTableMissing",
+    RTT_DEFMT_INIT_FAILED: "rtt.err.defmtInitFailed"
 });
 
 const clampLogBytes = (value) => {
@@ -456,8 +461,9 @@ class RttTerminalService {
             else if (state === "stop-failed") this._enterStopped();
             else if (previous !== "stopped") this._enterStopped();
         }
-        this._flushPanel();
+        // Publish the attachment before its first output (including the reattachment notice).
         this._postStatus();
+        this._flushPanel();
     }
 
     _postStatus() {
@@ -489,6 +495,7 @@ class RttTerminalService {
             history: Object.fromEntries(this._history),
             channels: [...this._channels.values()].map((entry) => ({
                 index: entry.channel,
+                generation: entry.generation,
                 name: entry.name,
                 active: entry.active,
                 hasInput: entry.down > 0
@@ -653,6 +660,8 @@ class RttTerminalService {
             // A known generation starts at zero, even if its first poll follows an eviction.
             if (entry.generation !== generation) {
                 entry.cursor = 0;
+                entry.rawGeneration = generation;
+                entry.rawCursor = 0;
                 entry.inputRemainder = undefined;
             }
             entry.generation = generation;
@@ -663,9 +672,9 @@ class RttTerminalService {
         const settings = this._settings();
         return createRttFormatter({
             format,
-            encoding,
+            encoding: format === "defmt" ? "utf-8" : encoding,
             timestamps: settings.timestamps === true,
-            virtualTerminals: channel === 0 && settings.virtualTerminals !== false,
+            virtualTerminals: format !== "defmt" && channel === 0 && settings.virtualTerminals !== false,
             clock: this.clock
         });
     }
@@ -680,6 +689,8 @@ class RttTerminalService {
             formatter: null,
             generation: undefined,
             cursor: undefined,
+            rawGeneration: undefined,
+            rawCursor: undefined,
             ansi: new AnsiStripper(),
             active: true,
             log: null,
@@ -700,6 +711,16 @@ class RttTerminalService {
         if (file && file === entry.logFailed) return;
         const raw = settings.logRaw === true;
         if (entry.log && entry.log.file === file && entry.log.maxBytes === maxBytes && entry.log.raw === raw) return;
+        if (file && raw && !entry.log?.raw && entry.format === "defmt" && entry.generation !== undefined) {
+            // Decoded reads never advance the wire cursor. Skip history only on a live recording start.
+            const buffer = this._controller()
+                .status()
+                .buffers?.find((item) => item.channel === entry.channel);
+            if (buffer?.generation === entry.generation) {
+                entry.rawGeneration = buffer.generation;
+                entry.rawCursor = buffer.end;
+            }
+        }
         entry.log?.close();
         entry.log = null;
         entry.ansi.reset();
@@ -770,11 +791,17 @@ class RttTerminalService {
     // left the running state mid-read: its status stops the tick.
     _drain(entry) {
         const controller = this._controller();
+        const isDefmt = entry.format === "defmt";
+        if (isDefmt && entry.log?.raw && !this._drainRawLog(controller, entry)) return false;
+        const readChannel =
+            isDefmt && typeof controller.readDecoded === "function"
+                ? (channel, request) => controller.readDecoded(channel, request)
+                : (channel, request) => controller.read(channel, request);
         for (let read = 0; read < MAX_READS_PER_TICK; read++) {
             let result;
             const hadCursor = entry.cursor !== undefined;
             try {
-                result = controller.read(entry.channel, {
+                result = readChannel(entry.channel, {
                     generation: entry.generation,
                     cursor: entry.cursor,
                     maxBytes: READ_CHUNK_BYTES
@@ -794,14 +821,40 @@ class RttTerminalService {
             }
             if (reset) this._mark(entry, "rtt.termReattached");
             if (gap) this._mark(entry, "rtt.termGap", { bytes: gap });
-            entry.generation = result.generation;
+            if (entry.generation !== result.generation) {
+                // Reads can notice a buffer replacement before the next controller status.
+                entry.generation = result.generation;
+                this._postPanel(this._panelStatus());
+            }
             entry.cursor = result.nextCursor;
             if (result.data?.length) {
-                if (entry.log?.raw) entry.log.appendBytes(result.data);
+                if (!isDefmt && entry.log?.raw) entry.log.appendBytes(result.data);
                 const text = entry.formatter.push(result.data, result.cursor);
                 this._emit(entry, text);
                 this._appendLog(entry, text);
             }
+            if (!result.more) break;
+        }
+        return true;
+    }
+
+    // Raw binary recordings for defmt channels always record the wire bytes from the raw RttBuffer.
+    _drainRawLog(controller, entry) {
+        for (let read = 0; read < MAX_READS_PER_TICK; read++) {
+            let result;
+            try {
+                result = controller.read(entry.channel, {
+                    generation: entry.rawGeneration,
+                    cursor: entry.rawCursor,
+                    maxBytes: READ_CHUNK_BYTES,
+                    encoding: "base64"
+                });
+            } catch {
+                return false;
+            }
+            entry.rawGeneration = result.generation;
+            entry.rawCursor = result.nextCursor;
+            if (result.data?.length) entry.log.appendBytes(result.data);
             if (!result.more) break;
         }
         return true;
@@ -871,10 +924,13 @@ class RttTerminalService {
     }
 
     // Keystrokes, including control characters, go out as typed. The firmware echoes what it wants shown.
-    sendRaw(channel, data) {
+    sendRaw(channel, data, generation = undefined) {
         if (this.state !== "running") return { ok: false, message: this._t("rtt.err.notRunning") };
         const entry = this._channels.get(channel);
         if (!entry?.active || !entry.down) return { ok: false, message: this._t("rtt.inputUnavailable", { channel }) };
+        // Panel input crosses an asynchronous message boundary. Direct callers send synchronously.
+        if (generation !== undefined && (generation !== entry.generation || this._settings().inputMode !== "raw"))
+            return { ok: false, message: this._t("rtt.input.invalid") };
         const bytes = Buffer.from(String(data ?? ""), "utf8");
         const max = Math.min(entry.down - 1, MAX_WRITE_BYTES);
         if (bytes.length > max)
@@ -1004,7 +1060,7 @@ class RttTerminalService {
             if (!entry.pending) continue;
             const text = entry.pending;
             entry.pending = "";
-            this._postPanel({ type: "rttOutput", channel: entry.channel, text });
+            this._postPanel({ type: "rttOutput", channel: entry.channel, generation: entry.generation, text });
         }
     }
 

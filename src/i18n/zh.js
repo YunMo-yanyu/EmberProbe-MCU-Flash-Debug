@@ -1,6 +1,9 @@
 "use strict";
 
+const fft = require("./fft");
 const nearDap = require("./nearDap");
+const preFlashBuild = require("./preFlashBuild");
+const deployment = require("./deployment");
 
 module.exports = Object.freeze({
     "sb.dataWrite": "值变化时中断",
@@ -222,10 +225,9 @@ module.exports = Object.freeze({
     "lw.yManual": "Y 手动",
     "lw.yAutoCenter": "Y 自动居中",
     "lw.yAutoFill": "Y 自动适配",
+    "lw.archiveUsageTitle": "采样归档磁盘占用 / 上限",
     "lw.chartNavigation": "波形图：滚轮缩放，拖动平移；聚焦图表后按 Ctrl 或 Command 加 Z 恢复上一视图",
     "lw.viewFrozen": "已冻结",
-    "lw.viewFollowing": "跟随最新",
-    "lw.viewHistory": "查看历史",
     "lw.seriesOptions": "曲线设置",
     "lw.onlyThis": "仅看此项",
     "lw.curveColor": "曲线颜色",
@@ -321,6 +323,7 @@ module.exports = Object.freeze({
     "notice.groupShow": "查看",
     "notice.groupHide": "收起",
     "notice.downloadFailed": "固件下载失败",
+    "notice.buildFailed": "编译失败",
     "notice.debugFailed": "调试启动失败",
     "notice.attachFailed": "附加调试失败",
     "notice.selectElfFailed": "选择 ELF 文件失败",
@@ -387,6 +390,17 @@ module.exports = Object.freeze({
     "rtt.panel.empty": "从侧栏启动 RTT 后，各通道的输出显示在这里",
     "rtt.panel.rawHint": "在输出区按键会立即发送到目标。输入内容仅在固件回传时显示。",
     "rtt.panel.channelStopped": "该通道已停止，显示的是停止前的输出",
+    "rtt.search.placeholder": "搜索当前通道输出",
+    "rtt.search.caseSensitive": "区分大小写",
+    "rtt.search.wholeWord": "全字匹配",
+    "rtt.search.regex": "使用正则表达式",
+    "rtt.search.prev": "上一匹配项 (Shift+Enter)",
+    "rtt.search.next": "下一匹配项 (Enter)",
+    "rtt.search.close": "关闭搜索 (Esc)",
+    "rtt.search.noResults": "无结果",
+    "rtt.search.count": "{current}/{total}",
+    "rtt.link.followHint": "按住 {mod} 并单击打开",
+    "rtt.link.pickFile": "选择要打开的工作区文件",
     "rtt.op.download": "烧录",
     "rtt.op.liveWatch": "实时观察",
     "rtt.op.debug": "调试",
@@ -454,6 +468,11 @@ module.exports = Object.freeze({
     "rtt.err.invalidInterval": "RTT 轮询间隔无效",
     "rtt.err.parse": "无法解析 OpenOCD 返回的 RTT 通道信息",
     "rtt.err.cancelled": "RTT 启动已取消",
+    "rtt.err.defmtElfRequired": "使用 defmt 格式的 RTT 通道前请先选择固件 ELF 文件",
+    "rtt.err.defmtHelperUnavailable": "解码 defmt RTT 输出需要内置或已配置的 emberprobe-probe-rs 组件",
+    "rtt.err.defmtHelperOld": "请更新 emberprobe-probe-rs 组件以支持 defmt RTT 解码",
+    "rtt.err.defmtTableMissing": "当前选择的 ELF 文件不包含 .defmt 段",
+    "rtt.err.defmtInitFailed": "defmt RTT 解码器初始化失败",
     "svd.statusFailed": "配置失败",
     "sb.writeFailTitle": "{name} 写入失败",
     "sb.writeVerifiedTitle": "{name} 写入已验证",
@@ -625,6 +644,8 @@ module.exports = Object.freeze({
     "sb.resizeHint": "上下拖动调整变量列表高度",
     "sb.resizePeripheralHint": "上下拖动调整外设列表高度",
     "sb.githubRepo": "打开 GitHub 仓库",
+    "sb.extensionUpdate": "EmberProbe v{version} 已发布",
+    "sb.viewUpdate": "查看更新",
     "sb.download": "烧录",
     "sb.footConnecting": "正在连接扩展服务…",
     "sb.extNotConnected": "扩展服务未连接",
@@ -800,6 +821,7 @@ module.exports = Object.freeze({
     "lw.exportFailed": "CSV 导出失败：{msg}",
     "lw.currentValues": "当前数值",
     "lw.varListEmpty": "导入或按名称添加变量",
+    ...fft.zh,
     "lw.history": "历史曲线",
     "lw.points": "显示 {n} 个点",
     "lw.chartEmpty": "开始采样后将在此显示曲线",
@@ -941,6 +963,7 @@ module.exports = Object.freeze({
     "msg.downloadSuccess": "固件下载并校验成功",
     "msg.downloadRefreshFailed": "烧录成功，但 ELF 变量与内存信息刷新失败：{error}",
     "msg.downloadSamplingFailed": "烧录成功，但自动恢复采样失败：{error}",
+    ...preFlashBuild.zh,
     "msg.commandNotRegistered": "命令 {cmd} 未注册",
     "msg.autoDoneWith": "自动检测完成 — {found}",
     "msg.autoNone": "未能自动识别配置，请手动选择",
@@ -985,6 +1008,7 @@ module.exports = Object.freeze({
     "live.xrdapReadRecovering": "XR-DAP 连续读取失败，正在重新连接探针并恢复采样…",
     "live.xrdapReadFailed": "XR-DAP 读取失败，自动恢复未成功，采样已停止。",
     "live.xrdapProbeStopped": "XR-DAP 探针已停止采样。",
+    "live.dcacheEnabled": "目标已开启 D-Cache：实时读取绕过缓存，可能读到尚未刷回 RAM 的旧值",
     "live.expandToSample": "展开查看列表中的变量后开始采样",
     "live.notReady": "OpenOCD 未就绪：请在命令面板执行 “EmberProbe：检查 OpenOCD 环境” 检查环境或选择可用路径",
     "live.serviceExited": "OpenOCD 服务已退出（代码 {code}）：可能探针被占用、配置错误或端口 {port} 被占用",
@@ -998,11 +1022,21 @@ module.exports = Object.freeze({
     "mcp.client.claude": "Claude Code",
     "mcp.client.codex": "Codex",
     "mcp.client.gemini": "Gemini CLI",
+    "mcp.client.grokbuild": "Grok Build",
     "mcp.client.opencode": "OpenCode",
     "mcp.client.cursor": "Cursor",
     "mcp.client.antigravity": "Antigravity",
+    "mcp.client.copilotCli": "GitHub Copilot CLI",
     "mcp.client.dsh": "DeepSeek Harness (DSH)",
+    "mcp.client.kimi": "Kimi Code",
+    "mcp.client.mcode": "MiniMax Code",
     "mcp.client.workbuddy": "WorkBuddy",
+    "mcp.client.codebuddy": "CodeBuddy CLI",
+    "mcp.client.hermes": "Hermes Agent",
+    "mcp.client.pi": "Pi",
+    "mcp.client.omp": "Oh My Pi",
+    "mcp.client.zcode": "ZCode",
+    "mcp.client.qoder": "Qoder CLI",
     "mcp.client.json": "其他客户端",
     "mcp.method.cursor": "打开 Cursor 安装链接",
     "mcp.method.json": "复制 mcpServers JSON 到剪贴板",
@@ -1051,6 +1085,26 @@ module.exports = Object.freeze({
         "已复制 WorkBuddy 配置。将 mcpServers.emberprobe 合并到生效的 WorkBuddy MCP 配置，再到连接器中启用 EmberProbe。",
     "mcp.configCopied.dsh":
         "DSH 配置已复制：保存为 emberprobe.cordis.yml，再运行 dsh web --patch <文件路径>；请在 EmberProbe 中启用当前工作区的 Agent 访问",
+    "mcp.configCopied.grokbuild":
+        "Grok Build TOML 已复制：将 mcp_servers.emberprobe 合并到 ~/.grok/config.toml，保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.copilotCli":
+        "GitHub Copilot CLI JSON 已复制：将 mcpServers.emberprobe 合并到 $COPILOT_HOME/mcp-config.json（默认 ~/.copilot/mcp-config.json），保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.kimi":
+        "Kimi Code JSON 已复制：将 mcpServers.emberprobe 合并到 $KIMI_CODE_HOME/mcp.json（默认 ~/.kimi-code/mcp.json），保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.mcode":
+        "MiniMax Code JSON 已复制：将 mcpServers.emberprobe 合并到 ~/.minimax/mcp.json（或 MINIMAX_DATA_DIR/mcp.json），保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.codebuddy":
+        "CodeBuddy CLI JSON 已复制：将 mcpServers.emberprobe 合并到生效的 ~/.codebuddy/.mcp.json、mcp.json 或 ~/.codebuddy.json，保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.hermes":
+        "Hermes Agent YAML 已复制：将 mcp_servers.emberprobe 合并到 Hermes 的 config.yaml（默认 ~/.hermes/config.yaml，Windows 为 %LOCALAPPDATA%\\hermes\\config.yaml），保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.pi":
+        "Pi JSON 已复制：将 mcpServers.emberprobe 合并到 ~/.pi/agent/mcp.json（或 $PI_CODING_AGENT_DIR/mcp.json），保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.omp":
+        "Oh My Pi JSON 已复制：将 mcpServers.emberprobe 合并到当前配置目录下的 mcp.json（默认 ~/.omp/agent/mcp.json），保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.zcode":
+        "ZCode JSON 已复制：将 mcp.servers.emberprobe 合并到 ~/.zcode/cli/config.json，保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.qoder":
+        "Qoder CLI JSON 已复制：将 mcpServers.emberprobe 合并到 ~/.qoder/settings.json 或 ~/.qoder-cn/settings.json，保留其他条目。请在 EmberProbe 中启用 Agent 访问",
     "live.elfFirst": "请先在侧栏选择 ELF 固件",
     "live.elfReadFail": "无法读取 ELF：{path}",
     "live.elfTooLarge": "ELF 超过 {limit} MiB 安全上限，已拒绝解析：{path}",
@@ -1112,8 +1166,8 @@ module.exports = Object.freeze({
     "elfDiag.pending": "待处理的 ELF 布局请求过多。",
     "elfDiag.elfSmall": "文件过小，不是有效的 ELF。",
     "elfDiag.elfMagic": "不是有效的 ELF 文件，文件标识不匹配。",
-    "elfDiag.elf32": "仅支持 32 位 ELF（Cortex-M）。",
-    "elfDiag.elfEndian": "仅支持小端 ELF（Cortex-M）。",
+    "elfDiag.elf32": "仅支持 32 位 ELF。",
+    "elfDiag.elfEndian": "仅支持小端 ELF。",
     "elfDiag.elfSections": "缺少 ELF 节头表，请使用未剥离符号的 Debug 构建。",
     "elfDiag.elfSectionBounds": "ELF 节头表越界或条目大小无效。",
     "elfDiag.elfSymbols": "未找到符号表，请使用未剥离符号的 Debug 构建。",
@@ -1147,7 +1201,7 @@ module.exports = Object.freeze({
     "elfDiag.compressedLarge": "压缩 DWARF 节 {section} 超过大小上限。",
     "elfDiag.compressedSize": "压缩 DWARF 节 {section} 的大小不匹配。",
     "elfDiag.legacySection": "旧式压缩 DWARF 节 {section} 被截断。",
-    "elfDiag.machine": "ELF 目标架构 {value} 不是 ARM，解析结果可能不准确。",
+    "elfDiag.machine": "ELF 目标架构 {value} 不受支持（仅支持 32 位 ARM、RISC-V 和 Xtensa），解析结果可能不准确。",
     "elfDiag.compression": "DWARF 节 {section} 使用不支持的压缩类型 {value}。",
     "elfDiag.budget.abbreviation": "DWARF 缩写条目超出安全预算。",
     "elfDiag.budget.abbreviation_attribute": "DWARF 单个缩写的属性超出安全预算。",
@@ -1349,5 +1403,6 @@ module.exports = Object.freeze({
     "err.BACKEND_NOT_FOUND": "未找到请求的硬件后端。",
     "err.ENDPOINT_INVALID": "调试器端点地址无效。",
     ...require("./xrdap").zh,
-    ...nearDap.zh
+    ...nearDap.zh,
+    ...deployment.zh
 });
