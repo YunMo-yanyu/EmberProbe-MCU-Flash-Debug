@@ -118,7 +118,11 @@ async function checkWatchCard(sidebar, columns = 1) {
                 row.visible && row.separate,
                 `uwTick must fit without overlap or ellipsis: ${JSON.stringify(row)}`
             );
-            assert.deepStrictEqual(row.anchors, result.rows[0].anchors, `unstable alignment for ${row.text}`);
+            // Chromium can round the same edge differently at fractional display scales.
+            assert.ok(
+                row.anchors.every((value, i) => Math.abs(value - result.rows[0].anchors[i]) < 0.001),
+                `unstable alignment for ${row.text}: ${row.anchors} vs ${result.rows[0].anchors}`
+            );
         }
     } finally {
         panel.dispose();
