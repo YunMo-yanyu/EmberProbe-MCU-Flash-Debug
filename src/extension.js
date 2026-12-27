@@ -16,6 +16,9 @@ let activeProvider = null;
 function activate(context) {
     const provider = new MainViewProvider(context);
     activeProvider = provider;
+    for (const command of ["mcu-vscode.xrdapTarget", "mcu-vscode.xrdapPeers"]) {
+        provider.commandHandlers[command] = () => vscode.commands.executeCommand(command);
+    }
     const usesOpenOcdEnv = (status = provider._samplingConfiguration?.status?.()) => {
         if (typeof status?.usesOpenOcdEnvironment === "boolean") return status.usesOpenOcdEnvironment;
         if (typeof provider._backendRouter?.usesOpenOcdEnvironment === "function")

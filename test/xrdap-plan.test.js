@@ -501,4 +501,158 @@ scenario("selectXrDapSessionConfig supplies settingsIdentity and writeConnection
     } finally {
         pcs.dispose();
     }
+});
+
+scenario("compileXrDapPlan routes constant-offset runtimeLayout graph scalars to hardware", async () => {
+    const runtimeLayout = {
+        root: 0,
+        types: [
+            {
+                kind: "class",
+                byteSize: 16,
+                fields: [
+                    { name: "ptr", type: 1, offset: 0 },
+                    { name: "yaw", type: 2, offset: 8 }
+                ]
+            },
+            { kind: "pointer", byteSize: 4, target: 2 },
+            { kind: "scalar", byteSize: 4, watchType: "f32" }
+        ]
+    };
+    const watch = {
+        name: "gimbal.yaw",
+        address: 0x24000000,
+        size: 16,
+        type: "f32",
+        runtimeLayout,
+        runtimeSegments: [{ kind: "member", name: "yaw" }],
+        runtimeRanges: [{ start: 0x24000000, end: 0x24010000 }]
+    };
+
+    const graphOnly = compileXrDapPlan({
+        graphItems: [watch],
+        sidebarItems: [],
+        ramSectionRanges: [{ start: 0x24000000, end: 0x24010000 }],
+        frequencyHz: 1000,
+        memoryAp: 0,
+        unlimited: true,
+        unlimitedPeriodUs: 200
+    });
+    assert.strictEqual(graphOnly.supported, true);
+    assert.strictEqual(graphOnly.hostItems.length, 0);
+    assert.strictEqual(graphOnly.items.length, 1);
+    assert.strictEqual(graphOnly.items[0].addr, 0x24000008);
+    assert.strictEqual(graphOnly.items[0].size, 4);
+    assert.strictEqual(graphOnly.unlimitedActive, true);
+
+    const withSidebar = compileXrDapPlan({
+        graphItems: [watch],
+        sidebarItems: [watch],
+        ramSectionRanges: [{ start: 0x24000000, end: 0x24010000 }],
+        frequencyHz: 1000,
+        memoryAp: 0,
+        unlimited: true,
+        unlimitedPeriodUs: 200
+    });
+    assert.strictEqual(withSidebar.supported, true);
+    assert.strictEqual(withSidebar.items.length, 1);
+    assert.strictEqual(withSidebar.hostItems.length, 0);
+    assert.strictEqual(withSidebar.unlimitedActive, true);
 }).then(() => console.log("XRDAP plan tests passed"));
+
+scenario("Only proven alias and std::array storage can stream; sidebar keeps the leaf address", () => {
+    const { fixedGraphScalar } = require("../src/sampling/streamReadPlan");
+    const { decodeSubscriptionValues } = require("../src/xrdapFrames");
+    const types = [
+        { kind: "alias", target: 1, byteSize: 16 },
+        {
+            kind: "class",
+            typeName: "std::array<uint64_t, 2>",
+            stl: "array",
+            args: [4],
+            byteSize: 16,
+            fields: [{ name: "_M_elems", memberRole: "internal", offset: 0, type: 2 }]
+        },
+        { kind: "alias", target: 3, byteSize: 16 },
+        { kind: "array", target: 4, count: 2, byteSize: 16 },
+        { kind: "alias", target: 5, byteSize: 8 },
+        { kind: "scalar", watchType: "u64", byteSize: 8 }
+    ];
+    const w = {
+        address: 4096,
+        size: 16,
+        name: "a[1]",
+        type: "u64",
+        runtimeRanges: [{ start: 4096, end: 4112 }],
+        runtimeLayout: { root: 0, types },
+        runtimeSegments: [{ kind: "index", index: 1 }]
+    };
+    assert.equal(fixedGraphScalar(w).address, 4104);
+    assert.equal(
+        fixedGraphScalar({ ...w, runtimeSegments: [{ kind: "member", name: "_M_elems" }, ...w.runtimeSegments] })
+            .address,
+        4104
+    );
+    for (const index of [-1, 2, 0.5])
+        assert.equal(fixedGraphScalar({ ...w, runtimeSegments: [{ kind: "index", index }] }), null);
+    for (const [id, patch] of [
+        [0, { target: 0 }],
+        [4, { target: 99 }],
+        [4, { byteSize: 4 }],
+        [1, { stl: "vector" }],
+        [1, { stl: "string" }],
+        [3, { count: 1 }],
+        [5, { kind: "pointer" }],
+        [5, { unobservable: true }]
+    ]) {
+        const copy = structuredClone(w);
+        Object.assign(copy.runtimeLayout.types[id], patch);
+        assert.equal(fixedGraphScalar(copy), null);
+    }
+    for (const patch of [{ virtual: true }, { bitSize: 1 }, { offset: 1 }, { expression: [] }, { isBase: true }]) {
+        const copy = structuredClone(w);
+        Object.assign(copy.runtimeLayout.types[1].fields[0], patch);
+        assert.equal(fixedGraphScalar(copy), null);
+    }
+    const plan = compileXrDapPlan({ graphItems: [w], sidebarItems: [w], memoryAp: 0, unlimited: true });
+    const sample = decodeSubscriptionValues({ tick: 251n, values: [{ bytes: Buffer.alloc(8) }] }, plan.reads, 249n)[0];
+    assert.equal(sample.address, 4104);
+    assert.equal(sample.sidebar, true);
+    assert.equal(sample.graph, true);
+});
+
+scenario("Dense packet transfer preserves bytes, exact times and sidebar phases", () => {
+    const { packFrames, unpackFrames } = require("../src/sampling/framePacket");
+    const frames = Array.from({ length: 40 }, (_, i) => ({
+        t: 1e12 + i / 2,
+        samples: [
+            {
+                name: "v",
+                bytes: new Uint8Array([i, 255]),
+                failed: false,
+                sidebar: i === 1,
+                graph: true,
+                ...(i === 1 ? { fixedSidebar: true, address: 4098 } : {})
+            }
+        ]
+    }));
+    const p = packFrames(frames);
+    assert.deepStrictEqual(unpackFrames(structuredClone(p, { transfer: [p.data.buffer, p.times.buffer] })), frames);
+    frames[5].samples[0].failed = true;
+    assert.equal(packFrames(frames), null);
+});
+
+scenario("Viewport descriptors omit runtime graphs but retain the exact channel identity", () => {
+    const { buildChartHistoryItems } = require("../src/services/liveWatchService");
+    const watch = {
+        name: "gimbal.y",
+        address: 4096,
+        type: "f32",
+        runtimeLayout: { root: 1 },
+        compositeLayout: {},
+        layoutExpansions: {}
+    };
+    const [item] = buildChartHistoryItems([watch], elfSymbols);
+    assert.deepStrictEqual(item, { name: watch.name, address: 4096, type: "f32" });
+    assert.equal(watch.runtimeLayout.root, 1);
+});

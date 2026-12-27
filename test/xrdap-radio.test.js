@@ -285,7 +285,17 @@ async function main() {
             if (args[0] === "list") return "USB -p usb:" + serial;
             return args.includes("host") ? host : local;
         };
-        await assert.rejects(checkRoute(state, connection, run));
+        assert.equal((await checkRoute(state, connection, run)).target, "LOCAL");
+        await assert.rejects(
+            checkRoute(state, connection, async () => host),
+            { code: "XRDAP_TARGET_REQUIRED" }
+        );
+        await assert.rejects(
+            checkRoute(state, connection, async () => local.replace("LOCAL", "AUTO")),
+            { code: "XRDAP_TARGET_REQUIRED" }
+        );
+        const auto = async (args) => (args.includes("local") ? "route LOCAL 0 0" : "route AUTO 0 0");
+        assert.equal((await checkRoute(state, connection, auto)).target, "LOCAL");
         await chooseTarget(vscode, state, provider, run);
         assert.equal(changed, 1);
         editable = false;

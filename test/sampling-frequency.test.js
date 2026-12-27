@@ -102,6 +102,56 @@ scenario("Ignore obsolete intervals and read the effective frequency", () => {
     settings.clear();
     provider.samplingFrequencyConfigurationChanged();
     assert.strictEqual(provider._sampling.frequencyHz, 60);
+    await scenario("Chart rates survive discovery and explicit settings without changing configuration", async () => {
+        const { createLivePanelHandler } = require("../src/controllers/livePanelRoutes");
+        const { normalizeSamplingLimits } = require("../src/backends/contract");
+        const { LiveWatchController } = require("../src/services/liveWatchController");
+        let maxFrequencyHz = 200;
+        const host = {
+            _backendRouter: { samplingLimits: () => normalizeSamplingLimits({ maxFrequencyHz }) },
+            _postLive: (message) => messages.push(message),
+            _saveWatchList: async () => {},
+            debugLaunch: {}
+        };
+        const items = [{ name: "counter" }];
+        for (const fixed of [200, 1000]) {
+            settings.set("sampleFrequencyHz", fixed);
+            maxFrequencyHz = 200;
+            const sampling = (host._sampling = new LiveWatchController(host, { vscode, frequencyHz: fixed }));
+            sampling.session = { setIntervalMs: (ms) => intervals.push(ms) };
+            const dispatch = createLivePanelHandler(host, { post: host._postLive }, vscode);
+            assert.equal(sampling.frequencyHz, 200);
+            maxFrequencyHz = 100000;
+            sampling.syncFrequency();
+            assert.equal(sampling.frequencyHz, fixed);
+            const starts = [];
+            sampling.start = async (...args) => starts.push(args);
+            await dispatch({ type: "setFrequency", frequencyHz: 500 });
+            await dispatch({ type: "start", items, frequencyHz: 500 });
+            assert.deepEqual(starts, [[items, 2, "graph"]]);
+            for (const hz of [200, 500, 1000, 2000]) {
+                await dispatch({ type: "setFrequency", frequencyHz: hz });
+                sampling.syncFrequency();
+                assert.equal(intervals.at(-1), 1000 / hz);
+                assert.deepEqual(messages.at(-1), { type: "liveFrequency", frequencyHz: hz, intervalMs: 1000 / hz });
+            }
+            assert.equal(settings.get("sampleFrequencyHz"), fixed);
+            assert.equal(values.get("mcu.preference.sampleFrequencyHz"), 60);
+            maxFrequencyHz = 200;
+            sampling.syncFrequency();
+            assert.equal(intervals.at(-1), 5);
+            await dispatch({ type: "setFrequency", frequencyHz: 500 });
+            assert.equal(messages.at(-1).type, "liveError");
+            assert.deepEqual(messages.at(-2), { type: "liveFrequency", frequencyHz: 200, intervalMs: 5 });
+            maxFrequencyHz = 100000;
+            sampling.syncFrequency();
+            assert.equal(sampling.frequencyHz, 2000);
+        }
+        settings.clear();
+        await host._sampling.applyChartFrequency(1000, true);
+        assert.equal(values.get("mcu.preference.sampleFrequencyHz"), 1000);
+        assert.deepEqual(targets, []);
+    });
     let finishSave;
     state.update = () => new Promise((resolve) => (finishSave = resolve));
     const saving = provider._sampling.saveFrequency(200);

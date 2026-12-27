@@ -1,5 +1,6 @@
 "use strict";
 const zh = Object.freeze({
+    "radio.selectTarget": "选择 XR-DAP 目标",
     "radio.title": "XR-DAP 无线配对",
     "radio.host": "USB 探针",
     "radio.choose": "选择探针",
@@ -93,6 +94,7 @@ const zh = Object.freeze({
     "radio.sidebar": "请在侧栏选中同一 USB 主机。"
 });
 const en = Object.freeze({
+    "radio.selectTarget": "Select XR-DAP target",
     "radio.title": "XR-DAP radio pairing",
     "radio.host": "USB probe",
     "radio.choose": "Select probe",

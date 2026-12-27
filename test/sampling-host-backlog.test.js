@@ -501,3 +501,19 @@ async function testProviderWiring() {
     console.error(error);
     process.exitCode = 1;
 });
+
+scenario("XR-DAP keeps streaming under delayed ACK and drains every queued sample", async () => {
+    const h = harness({ unlimited: true });
+    h.session.continuousStreaming = true;
+    h.sample(1, graph);
+    for (let i = 2; i <= 300; i++) h.sample(i, graph);
+    h.advance(250);
+    h.sample(301, graph);
+    assert.ok(!h.holds.includes(true));
+    for (let i = 0; i < 4; i++) h.ack();
+    assert.deepStrictEqual(
+        h.posted().flatMap((m) => m.batch.map((b) => b.t)),
+        Array.from({ length: 301 }, (_, i) => i + 1)
+    );
+    assert.equal(h.errors().length, 0);
+});

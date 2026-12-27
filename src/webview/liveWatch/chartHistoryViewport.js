@@ -3,7 +3,7 @@
     if (typeof module === "object" && module.exports) module.exports = factory();
     else root.EmberProbeChartHistoryViewport = factory();
 })(globalThis, function () {
-    const FOLLOW_REQUEST_INTERVAL_MS = 40;
+    const FOLLOW_REQUEST_INTERVAL_MS = 33;
     const REQUEST_INTERVAL_MS = 80;
     const OVERVIEW_INTERVAL_MS = 1000;
     const OVERVIEW_RETRY_MS = 5000;

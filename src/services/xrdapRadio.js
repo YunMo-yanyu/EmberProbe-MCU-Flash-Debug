@@ -42,11 +42,15 @@ async function route(run, serial, args = []) {
     return parseRoute(await run(["radio", "route", "-p", "usb:" + serial, ...args]));
 }
 
+function selectionRequired(message) {
+    return Object.assign(new Error(message), { code: "XRDAP_TARGET_REQUIRED" });
+}
+
 function verify(current, expected) {
     const peer = current.peers.get(current.active);
     if (current.mode === "LOCAL" && expected === "LOCAL") return;
     if (current.mode === "HOST" && peer && identity(peer) === expected) return;
-    throw new Error("XR-DAP 目标已改变或处于 AUTO，请重新运行 EmberProbe: XR-DAP 选择目标");
+    throw selectionRequired("XR-DAP 目标已改变或处于 AUTO，请重新运行 EmberProbe: XR-DAP 选择目标");
 }
 
 async function checkRoute(state, connection, run = cli) {
@@ -60,12 +64,31 @@ async function checkRoute(state, connection, run = cli) {
         throw new Error("XR-DAP 的请求序列号与实际探针不一致");
     const pin = state.get(KEY);
     if (pin && usb?.family === "cmsis-dap" && serial !== pin.serial)
-        throw new Error("CMSIS-DAP 与工作区锁定的 XR-DAP 不一致，请检查探针选择");
+        throw selectionRequired("CMSIS-DAP 与工作区锁定的 XR-DAP 不一致，请检查探针选择");
     if (!SERIAL.test(serial)) return null;
-    if (!pin || pin.serial !== serial || usb?.kind !== "usb" || usb.serial !== serial)
-        throw new Error("请先运行 EmberProbe: XR-DAP 选择目标，锁定本地或无线槽位");
-    verify(await route(run, serial), pin.target);
+    if ((pin && pin.serial !== serial) || usb?.kind !== "usb" || usb.serial !== serial)
+        throw selectionRequired("请先运行 EmberProbe: XR-DAP 选择目标，锁定本地或无线槽位");
+    const current = await route(run, serial);
+    if (!pin || pin.target === "LOCAL") {
+        // Never repurpose a paired REMOTE or silently migrate a pin to a different USB probe.
+        if (!current.peers.size && current.mode !== "LOCAL") {
+            verify(await route(run, serial, ["local"]), "LOCAL");
+        } else verify(current, "LOCAL");
+        return pin ?? { serial, target: "LOCAL", limited: false };
+    }
+    verify(current, pin.target);
     return pin;
+}
+
+function targetLabel(state) {
+    const pin = state?.get?.(KEY);
+    if (!SERIAL.test(pin?.serial)) return "";
+    const [mode, slot, mac] = String(pin.target).split("/");
+    return (
+        pin.serial.slice(-4) +
+        " → " +
+        (mode === "LOCAL" ? "LOCAL" : "ID " + (Number(slot) + 1) + " · " + mac?.slice(-4))
+    );
 }
 
 async function listHosts(run) {
@@ -112,6 +135,10 @@ async function withRadioAccess(vscode, host, run, task) {
             host._probeConnectionService.invalidateRadioTargets(changed);
             host._resolvedProbeConnection = null;
             host.connectionConfigurationChanged();
+            host._webviewView?.webview.postMessage({
+                type: "radioTarget",
+                label: targetLabel(host._context?.workspaceState)
+            });
         }
     }
 }
@@ -171,6 +198,7 @@ async function chooseTarget(vscode, state, host, executeCli = cli) {
 
 module.exports = {
     withRadioAccess,
+    targetLabel,
     checkRoute,
     chooseTarget,
     parseRoute,

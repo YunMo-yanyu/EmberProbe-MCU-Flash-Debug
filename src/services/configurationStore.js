@@ -1,7 +1,7 @@
 "use strict";
 const { frontendConfiguration } = require("./frontendSettings");
 const fs = require("fs");
-const { configuredFrequencyHz } = require("../samplingFrequency");
+const { configuredFrequencyHz, XRDAP_MAX_FREQUENCY_HZ } = require("../samplingFrequency");
 const path = require("path");
 const { isDeepStrictEqual } = require("node:util");
 const { AjvJsonSchemaValidator } = require("@modelcontextprotocol/sdk/validation/ajv-provider.js");
@@ -90,7 +90,7 @@ class ConfigurationStore {
             backend: configuredBackend(cfg, this.getBackendRegistry?.(), this.context.workspaceState),
             probeRsNativePath: configuredNativeHelper(cfg),
             iocPath: this.context.workspaceState.get("mcu.iocPath") || "",
-            sampleFrequencyHz: configuredFrequencyHz(cfg)
+            sampleFrequencyHz: configuredFrequencyHz(cfg, XRDAP_MAX_FREQUENCY_HZ)
         };
     }
 

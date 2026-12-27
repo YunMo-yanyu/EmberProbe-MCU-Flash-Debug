@@ -37,7 +37,9 @@ const MAX_PENDING_HOST_FRAMES = 32;
 // probe's stable range is the usual cause, so retry once at the xrdap host default.
 const SUB_START_COMMAND = 0x83;
 const STATUS_NO_TARGET = 0x04;
+const STATUS_ITEM_SWD_ERROR = 0x1f;
 const FALLBACK_CLOCK_HZ = 4_000_000;
+const READ_CLOCK_STEPS_HZ = [4_000_000, 2_000_000];
 
 function staticReadBytes(res, size) {
     if (!res || res.status !== 0) return null;
@@ -139,9 +141,15 @@ class XrDapSamplingSession {
         this._pollFailureLocked = false;
         this._targetEpoch = 0;
         this._pauseReason = null;
+        this.continuousStreaming = true;
         this._hostHold = false;
         this._deliveryHold = false;
-        this.capabilities = { drainOnStop: true, noWriteHaltRisk: true, requiresDynamicCanWrite: true };
+        this.capabilities = {
+            drainOnStop: true,
+            hotRateChange: true,
+            noWriteHaltRisk: true,
+            requiresDynamicCanWrite: true
+        };
     }
 
     get targetEpoch() {
@@ -153,7 +161,11 @@ class XrDapSamplingSession {
     }
 
     get recoveringReads() {
-        return this._readRecovery?.state === "restarting" || this._readRecovery?.state === "verifying";
+        return (
+            this._readRecovery?.state === "restarting" ||
+            this._readRecovery?.state === "verifying" ||
+            this._readRecovery?.state === "reconnecting"
+        );
     }
 
     get canWrite() {
@@ -634,7 +646,7 @@ class XrDapSamplingSession {
                 this._readRecovery = { ...this._readRecovery, state: "recovered" };
                 this.handlers.onStatus?.({ key: "sb.sampling" });
             } else if (stoppedOnProbe || this._nowMs() >= this._verifyReadsByMs) {
-                throw this._readFailureError();
+                return this._recoverFromReadFailureLocked(subscription);
             }
         }
         if (stoppedOnProbe)
@@ -644,7 +656,9 @@ class XrDapSamplingSession {
                 retryable: true
             });
         if (meta.samplingOnProbe && persistentFailure) {
-            if (this._readRecovery && this._readRecovery.state !== "cancelled") throw this._readFailureError();
+            if (this._readRecovery && this._readRecovery.state !== "cancelled") {
+                return this._recoverFromReadFailureLocked(subscription);
+            }
             await this._restartAfterReadFailuresLocked(subscription.plan);
             return;
         }
@@ -662,6 +676,27 @@ class XrDapSamplingSession {
             i18nKey: "live.xrdapReadFailed",
             retryable: true
         });
+    }
+
+    _recoverFromReadFailureLocked(subscription) {
+        if (this._nextReadFallbackClock(this._readRecovery?.staticRead)) {
+            return this._restartAfterReadFailuresLocked(subscription.plan);
+        }
+        const recovery = require("./services/xrdapRecovery");
+        if (recovery.isWirelessSession(this)) {
+            this._readRecovery = { ...this._readRecovery, state: "reconnecting" };
+            return recovery.recoverRadio(this, this._readFailureError(), subscription, {
+                fromReadFailure: true
+            });
+        }
+        throw this._readFailureError();
+    }
+
+    _nextReadFallbackClock(staticRead) {
+        const hasSwdError =
+            Array.isArray(staticRead) && staticRead.some((item) => item && item.status === STATUS_ITEM_SWD_ERROR);
+        if (!hasSwdError) return 0;
+        return READ_CLOCK_STEPS_HZ.find((hz) => hz < this.clockHz) || 0;
     }
 
     async _restartAfterReadFailuresLocked(plan) {
@@ -683,6 +718,18 @@ class XrDapSamplingSession {
         }
         if (!this._canRestartSubscription(plan)) return;
 
+        const fallbackClockHz = this._nextReadFallbackClock(this._readRecovery.staticRead);
+        if (fallbackClockHz) {
+            const fromKhz = this.clockFallback?.from ?? Math.round(this.clockHz / 1000);
+            this.clockHz = fallbackClockHz;
+            this.clockFallback = { from: fromKhz, to: Math.round(fallbackClockHz / 1000) };
+            this.handlers.onStatus?.({
+                key: "live.xrdapClockFallback",
+                params: this.clockFallback,
+                severity: "warning"
+            });
+        }
+
         this.invalidateTarget();
         await this.native.connectSwd(this._handle, this.clockHz);
         if (!this._canRestartSubscription(plan)) return;
@@ -702,6 +749,9 @@ class XrDapSamplingSession {
         const { plan, delivery } = subscription;
         this._ringBytes = meta.ringBytes;
         this._backlogBytes = meta.remainingBytes;
+        // Unlimited sampling has no promised tick cadence. Account for probe
+        // deadline misses separately from lost acquired frames. Never fill a gap.
+        const skipped = Math.max(0, meta.skipped - this._lastSkipped);
         if (meta.skipped > this._lastSkipped) {
             this._missedDeadlines += meta.skipped - this._lastSkipped;
         }
@@ -728,6 +778,9 @@ class XrDapSamplingSession {
                 if (epoch === this.targetEpoch) outFrames.push({ t: this._sampleTime(hostTimestampUs(us)), samples });
             }
         };
+        // SUB_READ counters and the packed frame window may end at different ticks.
+        // Carry credit only while draining this subscription.
+        subscription.skipCredit = plan.unlimitedActive && !dropDelta ? (subscription.skipCredit || 0) + skipped : 0;
         const hasSequenceGap = frames.some((frame, index) => {
             const previous = index > 0 ? frames[index - 1].tick : subscription.lastTick;
             return previous !== null && hasMissingTick(plan.reads, previous, frame.tick);
@@ -743,7 +796,11 @@ class XrDapSamplingSession {
         for (let frameIndex = 0; frameIndex < frames.length; frameIndex++) {
             const frame = frames[frameIndex];
             const frameUs = frameTimestamps[frameIndex];
-            const samples = decodeSubscriptionValues(frame, plan.reads);
+            const samples = decodeSubscriptionValues(
+                frame,
+                plan.reads,
+                plan.unlimitedActive ? subscription.lastTick : null
+            );
             let reads = 0;
             let failed = 0;
             for (const [index, read] of frame.values.entries()) {
@@ -760,7 +817,10 @@ class XrDapSamplingSession {
 
             mergeHostFrames(frameUs);
             const t = this._sampleTime(frameUs);
-            if (subscription.lastTick !== null && hasMissingTick(plan.reads, subscription.lastTick, frame.tick)) {
+            const missing = subscription.lastTick === null ? 0 : Number(frame.tick - subscription.lastTick) - 1;
+            const accounted = missing > 0 && missing <= subscription.skipCredit && t - subscription.lastT <= 2;
+            if (missing > 0) subscription.skipCredit = Math.max(0, subscription.skipCredit - missing);
+            if (!accounted && missing > 0 && hasMissingTick(plan.reads, subscription.lastTick, frame.tick)) {
                 this._deliverFrames(outFrames, plan, delivery);
                 outFrames = [];
                 this.handlers.onSampleGap?.(
@@ -779,7 +839,15 @@ class XrDapSamplingSession {
             if (samples.length) outFrames.push({ t, samples });
         }
         if (!meta.pendingFrames && !meta.remainingBytes) mergeHostFrames();
-        this._updateThroughput(frameBytes, frames.length, graphFrames, sidebarFrames);
+        // USB delivery is bursty. Use the same acquisition clock as CSV for pure subscriptions.
+        if (plan.hostItems?.length) this._updateThroughput(frameBytes, frames.length, graphFrames, sidebarFrames);
+        else if (frames.length) {
+            const now = Number(frameTimestamps.at(-1)) / 1000;
+            if (!subscription.rateAnchored) {
+                this._rateWindow.startedAt = now;
+                subscription.rateAnchored = true;
+            } else this._updateThroughput(frameBytes, frames.length, graphFrames, sidebarFrames, now);
+        }
         this._deliverFrames(outFrames, plan, delivery);
         return { hasData: graphFrames > 0 || sidebarFrames > 0, persistentFailure };
     }
@@ -854,8 +922,7 @@ class XrDapSamplingSession {
         return probeMs - this._allReadsFailedSinceMs >= READ_FAILURE_WINDOW_MS;
     }
 
-    _updateThroughput(frameBytes, frames, graphFrames, sidebarFrames) {
-        const now = this._nowMs();
+    _updateThroughput(frameBytes, frames, graphFrames, sidebarFrames, now = this._nowMs()) {
         const window = this._rateWindow;
         window.frames += frames;
         window.bytes += frameBytes;

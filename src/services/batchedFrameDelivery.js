@@ -41,9 +41,8 @@ function deliverRawSampleFrames(controller, frames, consumers) {
     // Reuse scalar decodes only within this delivery. Panel histories, clear cutoffs,
     // archive identities and latest-value maps remain independent.
     const shared = [];
-    const graphFrames = graphNames
-        ? frames.map((frame) => frame.samples.filter((s) => s.graph !== false && graphNames.has(s.name)))
-        : frames.map((frame) => frame.samples.filter((s) => s.graph !== false));
+    const onGraph = (s) => s.graph !== false && (!graphNames || graphNames.has(s.name));
+    const graphFrames = frames.map(({ samples }) => (samples.every(onGraph) ? samples : samples.filter(onGraph)));
     for (const entry of controller.chartConsumers()) {
         if (
             !entry.historySignature ||
@@ -119,9 +118,9 @@ function deliverRawSampleFrames(controller, frames, consumers) {
                 controller.host._historyFeed.configure(entry, t);
                 historyTypeMap = entry.historyTypes || graphTypeMap;
                 archiveNames = entry.archiveNames;
+                archiveNameCache.clear();
                 historyIdentities = entry.historyIdentities;
                 hasHistoryItems = Boolean(entry.historyItems);
-                archiveNameCache.clear();
             }
             const recorded = hasHistoryItems
                 ? controller.host._liveWatchService.decodeHistorySamples(

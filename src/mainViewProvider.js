@@ -13,7 +13,7 @@ const { ELF_FILE_GLOB } = require("./hardware/targetDetection");
 const liveWatch = require("./liveWatch");
 const { withWriteAccessStatus } = require("./writeAccess");
 const liveWatchView = require("./liveWatchView");
-const { configuredFrequencyHz, intervalMsFromHz } = require("./samplingFrequency");
+const { configuredFrequencyHz, XRDAP_MAX_FREQUENCY_HZ } = require("./samplingFrequency");
 const chipInfo = require("./chipInfo");
 const validation = require("./validation");
 const { variableDisplayName } = require("./webview/runtime");
@@ -176,7 +176,7 @@ class MainViewProvider {
         // VS Code started the EmberProbe MCP server in this window (the user accepted the MCP trust prompt).
         this._mcpBridgeRequested = false;
         this._samplingController = createSamplingController(this, {
-            frequencyHz: configuredFrequencyHz(frontendConfiguration(vscode)),
+            frequencyHz: configuredFrequencyHz(frontendConfiguration(vscode), XRDAP_MAX_FREQUENCY_HZ),
             unlimited: context.workspaceState.get(UNLIMITED_SAMPLING_STATE_KEY) === true,
             pointerExpandedOnly: context.workspaceState.get(POINTER_EXPANDED_ONLY_STATE_KEY) !== false,
             manualSamplingSpeedKhz: context.workspaceState.get(MANUAL_SAMPLING_SPEED_STATE_KEY)
@@ -1091,10 +1091,7 @@ class MainViewProvider {
         this._sampling.syncSidebarSamples(post);
     }
     samplingFrequencyConfigurationChanged() {
-        const limits = this._backendRouter?.samplingLimits?.();
-        const value = configuredFrequencyHz(frontendConfiguration(vscode), limits?.maxFrequencyHz);
-        if (value !== this._sampling.frequencyHz)
-            this._sampling.setIntervalMs(intervalMsFromHz(value, limits?.maxFrequencyHz), value);
+        this._sampling.syncFrequency(configuredFrequencyHz(frontendConfiguration(vscode), XRDAP_MAX_FREQUENCY_HZ));
     }
     // The archive lives only for this extension session, so the limit applies immediately instead of on reload.
     samplingArchiveConfigurationChanged() {

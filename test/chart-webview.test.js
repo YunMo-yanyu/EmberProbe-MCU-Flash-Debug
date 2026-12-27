@@ -3155,7 +3155,7 @@ async function viewportRequests() {
                 receivedAt: w.performance.now()
             };
             w.eval("state").remoteHistory.overview = { ...w.eval("state").remoteHistory.overview, revision: 2 };
-            const interval = Math.max(40, span / width);
+            const interval = Math.max(33, span / width);
             advance(interval - 1);
             w.requestChartViewport(w.chartState.x, width);
             assert.strictEqual(

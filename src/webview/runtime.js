@@ -466,15 +466,24 @@
             flags = { ...flags, isConst: flags.isConst || !!node.isConst };
             const promoted = !showRaw && summaryRow(node, path, offset);
             if (promoted) {
-                walk(promoted.node, promoted.path, promoted.offset, labelPath, depth + 1, {
+                const promotedLayout = node.compositeLayout || node;
+                // Keep semantic std::array paths (without ._M_elems) for runtime objects so
+                // normalizeWatchList and XR-DAP streaming accept picked member leaves.
+                const keepSemanticPath =
+                    !!runtimeGraph(symbol) &&
+                    promoted.kind === "value" &&
+                    /^std::array</.test(String(promotedLayout.typeName || "").replace(/^(?:struct|class)\s+/, "")) &&
+                    promoted.path === path + "._M_elems";
+                walk(promoted.node, keepSemanticPath ? path : promoted.path, promoted.offset, labelPath, depth + 1, {
                     ...flags,
-                    isConst: flags.isConst || promoted.isConst
+                    isConst: flags.isConst || promoted.isConst,
+                    summaryTypeName: node.typeName || promotedLayout.typeName || flags.summaryTypeName
                 });
                 return;
             }
             const layout = node.compositeLayout || node;
             if (onBranch && (node.compositeLayout || node.kind === "array" || node.members))
-                onBranch(labelPath, node.typeName || layout.typeName, layout.kind);
+                onBranch(labelPath, flags.summaryTypeName || node.typeName || layout.typeName, layout.kind);
             if (node.compositeLayout) {
                 walk(node.compositeLayout, path, offset, labelPath, depth, flags);
             } else if (node.kind === "array") {
@@ -492,7 +501,11 @@
                         offset + index * (Number(elementType.byteSize) || 0),
                         labelPath + "[" + index + "]",
                         depth + 1,
-                        { ...flags, layoutExpanded: flags.layoutExpanded || !!element.expansionRoot }
+                        {
+                            ...flags,
+                            summaryTypeName: undefined,
+                            layoutExpanded: flags.layoutExpanded || !!element.expansionRoot
+                        }
                     );
                 }
             } else if (node.members) {
@@ -506,7 +519,11 @@
                         offset + (Number(member.offset) || 0),
                         layoutMemberPath(labelPath, member),
                         depth + 1,
-                        { ...flags, layoutExpanded: flags.layoutExpanded || !!member.expansionRoot }
+                        {
+                            ...flags,
+                            summaryTypeName: undefined,
+                            layoutExpanded: flags.layoutExpanded || !!member.expansionRoot
+                        }
                     );
                 }
             } else if (node.watchType && (includePointers || !node.isPointer)) {

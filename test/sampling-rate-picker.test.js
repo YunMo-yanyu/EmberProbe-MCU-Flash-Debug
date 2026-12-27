@@ -142,6 +142,15 @@ for (const lang of ["en", "zh"]) {
             100,
             "the host receives a finite debug fallback, never '-'"
         );
+        const run = doc.getElementById("run");
+        assert(run.disabled);
+        view.send({ type: "liveError", message: "Probe busy" });
+        assert(!run.disabled);
+        run.click();
+        assert(run.disabled);
+        view.send({ type: "liveStatus", running: false, error: true, message: "Probe busy" });
+        assert(!run.disabled);
+        assert(doc.body.textContent.includes("Probe busy"));
         input.focus();
         input.value = "75";
         view.send({ type: "liveStatus", unlimitedActive: true, actualHz: 600, running: true });

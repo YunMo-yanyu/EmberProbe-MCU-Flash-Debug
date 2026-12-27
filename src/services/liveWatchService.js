@@ -217,7 +217,10 @@ function buildChartHistoryItems(items, elfSymbols, runtimeLeaves = []) {
         if (item.isComposite) continue;
         const leaf = byName.get(item.name);
         const same = leaf && ["type", "address", "bitOffset", "bitSize"].every((key) => leaf[key] === item[key]);
-        byName.set(item.name, same ? { ...leaf, ...item } : item);
+        // Every viewport transmits the series descriptor. Keep the (potentially
+        // multi-megabyte) DWARF graph on the acquisition side only.
+        const { runtimeLayout, compositeLayout, layoutExpansions, ...scalar } = item;
+        byName.set(item.name, same ? { ...leaf, ...scalar } : scalar);
     }
     return [...byName.values()];
 }
@@ -557,7 +560,12 @@ class LiveWatchService {
                       ? this.elfSymbols.decodeValueText(sample.bytes, type)
                       : null,
                 ...sidebarScalarMetadata(
-                    { address: sample.address ?? typeSpec.address, type, typeName: typeSpec.typeName },
+                    {
+                        address: sample.address ?? typeSpec.address,
+                        type,
+                        typeName: typeSpec.typeName,
+                        ...(sample.fixedSidebar ? { writeRestriction: "readOnly" } : {})
+                    },
                     writeContext
                 ),
                 t: sampleTime
