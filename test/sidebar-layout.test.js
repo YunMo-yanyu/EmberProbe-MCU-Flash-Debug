@@ -467,7 +467,9 @@ try {
     const doc = view.document;
     const config = doc.getElementById("mcuConfigSection");
     assert.strictEqual(config.nextElementSibling.id, "agentConfigSection");
-    assert.strictEqual(config.nextElementSibling.nextElementSibling.id, "flashDebugSection");
+    const radio = config.nextElementSibling.nextElementSibling;
+    assert.strictEqual(radio.id, "radioControls");
+    assert.strictEqual(radio.nextElementSibling.id, "flashDebugSection");
     assert.strictEqual(config.previousElementSibling.id, "noticeGlobal");
     assert.strictEqual(config.open, false, "the configuration card is folded on first use");
     const summary = doc.getElementById("mcuConfigSummary");

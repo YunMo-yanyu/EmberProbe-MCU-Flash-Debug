@@ -1112,6 +1112,20 @@ async function testReadOnlyPeripheralWidths() {
 
 function testRateTitleXrDapFormatting() {
     const speedControl = require("../src/webview/liveWatch/samplingSpeedControl");
+    for (const unlimited of [false, true]) {
+        const title = speedControl.rateTitle(
+            {
+                effectiveIntervalMs: 10,
+                limitedBy: "radio",
+                frequencyHz: 1000,
+                unlimitedSuppressedReason: unlimited ? "radio" : null
+            },
+            1000
+        );
+        assert.ok(title.includes(unlimited ? "Requested: unlimited" : "Requested: 1000 Hz"));
+        assert.ok(title.includes("Limited by: radio"));
+        assert.ok(title.includes("Effective: 100.0 Hz"));
+    }
     const xrTitle = speedControl.rateTitle(
         {
             backend: "xrdap",
