@@ -44,11 +44,11 @@ function isWirelessSession(session) {
     const uid = session._radioUid;
     return Boolean(
         kind === "usb" &&
-            SERIAL.test(serial) &&
-            session.spec === "usb:" + serial &&
-            /^HOST\/[0-7]\/[A-F0-9]{12}\/[A-F0-9]{8}$/.test(remoteIdentity) &&
-            /^[A-F0-9]{24}$/.test(uid) &&
-            !/^(0+|F+)$/.test(uid)
+        SERIAL.test(serial) &&
+        session.spec === "usb:" + serial &&
+        /^HOST\/[0-7]\/[A-F0-9]{12}\/[A-F0-9]{8}$/.test(remoteIdentity) &&
+        /^[A-F0-9]{24}$/.test(uid) &&
+        !/^(0+|F+)$/.test(uid)
     );
 }
 
