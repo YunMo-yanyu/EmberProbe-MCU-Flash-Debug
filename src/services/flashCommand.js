@@ -286,7 +286,8 @@ async function runDownload(host, vscode, resource) {
             prepare: async () => {
                 connection = await host._probeConnectionService.prepare(
                     { executable, probe: debuggerCfg, target: mcuCore },
-                    !deployment?.identity?.probeSerial
+                    !deployment?.identity?.probeSerial,
+                    deployment?.identity?.remoteIdentity
                 );
                 return connection;
             },

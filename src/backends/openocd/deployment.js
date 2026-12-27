@@ -3,6 +3,8 @@
 const { normalizeProbeSerial, trustedSerial, probeFamily } = require("../../hardware/probeConnection");
 const { deploymentError } = require("../../deployment/schema");
 
+const { KEY, SERIAL } = require("../../services/xrdapRadio");
+
 // Automatic binding requires one matching USB probe with an enforceable serial.
 async function prepareOpenOcdDeploymentIdentity(host, plan) {
     const config = host._probeConnectionService.getConfig();
@@ -29,7 +31,12 @@ async function prepareOpenOcdDeploymentIdentity(host, plan) {
     probeSerial = normalizeProbeSerial(probeSerial, probeFamily({ probe: debuggerCfg }));
     if (!probeSerial) throw deploymentError("deployment.probeIdentity");
 
+    // Preview precedes the download lease. Capture intent without touching the live probe.
+    const radio = SERIAL.test(probeSerial);
+    const pin = radio ? host._context.workspaceState.get(KEY) : null;
+    if (pin && (pin.serial !== probeSerial || !pin.target)) throw deploymentError("deployment.changed");
     return {
+        ...(radio ? { remoteIdentity: pin?.target ?? "LOCAL" } : {}),
         target: plan.profile.target || config.mcu.replace(/\.cfg$/i, ""),
         script: config.mcu,
         probe: debuggerCfg,

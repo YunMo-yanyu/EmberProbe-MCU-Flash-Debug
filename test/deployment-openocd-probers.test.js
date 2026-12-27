@@ -243,6 +243,44 @@ async function runLiveOpenOcdGuard(executable, mockFlashListTcl, mockFlashInfoTc
                 assert.ok(capturedOptions.deploymentStaged.external);
                 assert.strictEqual(recorded.sha256, "b".repeat(64));
 
+                const serial = "XRobot-XRDAP-ABCDEF123456";
+                const target = "HOST/2/0123456789AB/01234567";
+                const probe = "interface/cmsis-dap.cfg";
+                const identity = await prepareOpenOcdDeploymentIdentity(
+                    {
+                        _context: { workspaceState: { get: () => ({ serial, target }) } },
+                        _probeConnectionService: {
+                            getConfig: () => ({ mcu: "stm32h7x.cfg", debugger: probe }),
+                            getSuccessfulConnection: () => ({ probe, probeSerial: serial })
+                        }
+                    },
+                    { profile: {} }
+                );
+                assert.equal(identity.remoteIdentity, target);
+                for (const remoteIdentity of [undefined, "LOCAL", target.replace("HOST/2", "HOST/1"), target]) {
+                    capturedOptions = null;
+                    const result = flashService.download(
+                        {},
+                        {
+                            probe,
+                            target: identity.script,
+                            deployment: { identity, stage: () => ({}) },
+                            prepare: async () => ({
+                                probeSerial: serial,
+                                selectionIdentity: { serial, remoteIdentity }
+                            })
+                        },
+                        () => {}
+                    );
+                    if (remoteIdentity === target) {
+                        await result;
+                        assert.ok(capturedOptions);
+                    } else {
+                        await assert.rejects(result, { i18nKey: "deployment.changed" });
+                        assert.equal(capturedOptions, null);
+                    }
+                }
+
                 for (const mismatch of [
                     { probeSerial: "BBBB" },
                     { probeSerial: "" },

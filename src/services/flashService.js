@@ -15,6 +15,7 @@ function assertDeploymentIdentity(expected, actual, cwd) {
     if (
         !serial ||
         actual.probeSerial !== serial ||
+        (expected.remoteIdentity !== undefined && selection?.remoteIdentity !== expected.remoteIdentity) ||
         (actual.adapterSerial ?? serial) !== serial ||
         (selection && (selection.anonymous || selection.serial !== serial)) ||
         (expected.deviceId && (actual.deviceId || selection?.deviceId) !== expected.deviceId) ||

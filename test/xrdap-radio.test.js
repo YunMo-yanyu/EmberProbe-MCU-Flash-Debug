@@ -296,6 +296,11 @@ async function main() {
         );
         const auto = async (args) => (args.includes("local") ? "route LOCAL 0 0" : "route AUTO 0 0");
         assert.equal((await checkRoute(state, connection, auto)).target, "LOCAL");
+        const readOnly = async (args) => {
+            assert.equal(args.length, 4);
+            return auto(args);
+        };
+        await assert.rejects(checkRoute(state, connection, readOnly, "LOCAL"), { code: "XRDAP_TARGET_REQUIRED" });
         await chooseTarget(vscode, state, provider, run);
         assert.equal(changed, 1);
         editable = false;
@@ -316,6 +321,21 @@ async function main() {
             "01234567"
         ]);
         assert.equal((await checkRoute(state, connection, async () => host)).limited, true);
+        assert.equal((await checkRoute(state, connection, async () => host, pin.target)).target, pin.target);
+        for (const changed of [
+            local,
+            host.replace("01234567\n", "11111111\n"),
+            host.replace("0123456789AB", "0123456789AC"),
+            host.replaceAll(" 2 ", " 3 ")
+        ])
+            await assert.rejects(
+                checkRoute(state, connection, async () => changed, pin.target),
+                { code: "XRDAP_TARGET_REQUIRED" }
+            );
+        await assert.rejects(
+            checkRoute(state, connection, async () => local, "LOCAL"),
+            { code: "XRDAP_TARGET_REQUIRED" }
+        );
         for (const response of [
             local,
             host.replace("HOST", "AUTO"),

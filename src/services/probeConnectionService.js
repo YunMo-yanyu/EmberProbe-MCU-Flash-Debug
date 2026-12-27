@@ -377,7 +377,7 @@ class ProbeConnectionService {
             );
     }
 
-    async prepare(options, interactive = false) {
+    async prepare(options, interactive = false, expectedTarget = undefined) {
         const preparationOptions = typeof interactive === "object" && interactive ? interactive : {};
         interactive = interactive === true;
         this.beforePrepare();
@@ -399,7 +399,7 @@ class ProbeConnectionService {
             try {
                 const prepared = await this.prepareConnection(request, preparationOptions);
                 this.beforePrepare();
-                const radio = await this.checkRadio?.(prepared);
+                const radio = await this.checkRadio?.(prepared, expectedTarget);
                 const result = radio
                     ? {
                           ...prepared,

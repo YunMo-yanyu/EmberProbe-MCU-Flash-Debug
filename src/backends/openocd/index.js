@@ -299,7 +299,8 @@ function createOpenOcdFlashFacet(host, vscode) {
                         }
                         connection = await host._probeConnectionService.prepare(
                             { executable, probe: debuggerCfg, target: mcuCore },
-                            !deployment
+                            !deployment,
+                            deployment?.identity?.remoteIdentity
                         );
                         assertOperationCurrent?.();
                         return connection;

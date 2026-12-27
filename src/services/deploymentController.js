@@ -677,7 +677,13 @@ class DeploymentController {
             `${plan.profile.name} (${plan.profile.id}) · ${t(plan.profile.mode === "external" ? "deployment.modeExternal" : "deployment.modeInternal")}`
         ];
         if (identity) {
-            const targetText = [identity.target, identity.script, identity.probe, identity.probeSerial]
+            const targetText = [
+                identity.target,
+                identity.script,
+                identity.probe,
+                identity.probeSerial,
+                identity.remoteIdentity
+            ]
                 .filter(Boolean)
                 .join(" · ");
             if (targetText) lines.push(targetText);

@@ -53,7 +53,7 @@ function verify(current, expected) {
     throw selectionRequired("XR-DAP 目标已改变或处于 AUTO，请重新运行 EmberProbe: XR-DAP 选择目标");
 }
 
-async function checkRoute(state, connection, run = cli) {
+async function checkRoute(state, connection, run = cli, expectedTarget = undefined) {
     const usb = connection.selectionIdentity;
     const serial = usb?.serial || connection.probeSerial || "";
     if (
@@ -69,6 +69,14 @@ async function checkRoute(state, connection, run = cli) {
     if ((pin && pin.serial !== serial) || usb?.kind !== "usb" || usb.serial !== serial)
         throw selectionRequired("请先运行 EmberProbe: XR-DAP 选择目标，锁定本地或无线槽位");
     const current = await route(run, serial);
+    if (expectedTarget !== undefined) {
+        // A confirmed deployment must never auto-switch routes, even on an unpaired device.
+        const confirmed = state.get(KEY);
+        if ((confirmed?.target ?? "LOCAL") !== expectedTarget || (confirmed?.serial ?? serial) !== serial)
+            throw selectionRequired("XR-DAP 目标已改变，请重新确认部署");
+        verify(current, expectedTarget);
+        return { serial, target: expectedTarget, limited: confirmed?.limited ?? false };
+    }
     if (!pin || pin.target === "LOCAL") {
         // Never repurpose a paired REMOTE or silently migrate a pin to a different USB probe.
         if (!current.peers.size && current.mode !== "LOCAL") {
