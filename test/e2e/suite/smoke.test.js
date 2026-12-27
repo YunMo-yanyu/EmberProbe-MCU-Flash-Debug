@@ -141,6 +141,12 @@ async function run() {
         "activation alone must not create a workspace .emberprobe directory"
     );
 
+    // Measure before waveform restoration can leave the active editor group with a zero-sized viewport.
+    await scenario("Sidebar uses spare space for long readings", () => checkWatchCard(true));
+    await scenario("Live Watch uses spare space for long readings", () => checkWatchCard(false));
+    await scenario("Two-column Live Watch keeps long readings and type labels aligned", () => checkWatchCard(false, 2));
+    console.log("✓ long watch values fit and remain right-aligned in both Webviews");
+
     const commands = new Set(await vscode.commands.getCommands(true));
     for (const command of [
         "mcu-vscode.folderDebug",
@@ -708,10 +714,6 @@ async function run() {
     );
     await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
     console.log("✓ renders secured sidebar and live-watch Webviews");
-    await scenario("Sidebar uses spare space for long readings", () => checkWatchCard(true));
-    await scenario("Live Watch uses spare space for long readings", () => checkWatchCard(false));
-    await scenario("Two-column Live Watch keeps long readings and type labels aligned", () => checkWatchCard(false, 2));
-    console.log("✓ long watch values fit and remain right-aligned in both Webviews");
 }
 
 module.exports = { run };
