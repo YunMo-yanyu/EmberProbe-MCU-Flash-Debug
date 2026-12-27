@@ -268,6 +268,7 @@ scenario("Sidebar exposes local target selection and pairing without the command
         require("../src/modernView").getModernWebviewContent({}, "zh")
     );
     try {
+        assert.equal(view.document.querySelectorAll("#radioPin").length, 1);
         view.send({ type: "radioTarget", label: "193C → LOCAL" });
         assert.match(view.document.getElementById("radioPin").textContent, /193C → LOCAL/);
         for (const cmd of ["mcu-vscode.xrdapTarget", "mcu-vscode.xrdapPeers"]) {
