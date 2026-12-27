@@ -214,22 +214,21 @@ class XrDapSamplingSession {
         const plan = this._plan;
         const frequencyHz =
             plan?.graphIntervalMs > 0 ? 1000 / Number(plan.graphIntervalMs) : this.options.frequencyHz || 30;
+        const radioLimited = this.options.xrdapRadioLimited && (plan?.unlimited || frequencyHz > 100);
         const compiled = compileXrDapPlan({
             graphItems: plan?.graphItems || [],
             sidebarItems: plan?.sidebarItems || [],
             ramSectionRanges: plan?.ramSectionRanges || [],
-            frequencyHz: this.options.xrdapRadioLimited
-                ? plan?.unlimited
-                    ? 100
-                    : Math.min(100, frequencyHz)
-                : frequencyHz,
+            frequencyHz: radioLimited ? 100 : frequencyHz,
             memoryAp: this.memoryAp,
             unlimited: plan?.unlimited === true && !this.options.xrdapRadioLimited,
             unlimitedPeriodUs: this.unlimitedPeriodUs,
             maxItems: this._maxReadItems,
             maxWidth: this._maxReadWidth
         });
-        this._compiled = compiled.supported ? compiled : null;
+        this._compiled = compiled.supported
+            ? { ...compiled, radioLimited: !!radioLimited && compiled.graphNames.length > 0 }
+            : null;
     }
 
     setIntervalMs(intervalMs) {
@@ -283,14 +282,14 @@ class XrDapSamplingSession {
             canWrite: this.canWrite,
             unlimited,
             unlimitedActive,
-            unlimitedSuppressedReason: null,
-            limitedBy: unlimitedActive ? (this._hostHold ? "host" : "probe") : null,
+            unlimitedSuppressedReason: unlimited && compiled?.radioLimited ? "radio" : null,
+            limitedBy: compiled?.radioLimited ? "radio" : unlimitedActive ? (this._hostHold ? "host" : "probe") : null,
             hostHoldMs: 0,
             consumers: compiled
                 ? {
                       graphHz,
                       sidebarHz,
-                      graphTargetHz: unlimitedActive ? null : 1000 / (this._plan?.graphIntervalMs || 1000 / 30),
+                      graphTargetHz: unlimitedActive ? null : 1000 / compiled.graphPeriodMs,
                       sidebarTargetHz: 20,
                       unlimited: unlimitedActive
                   }

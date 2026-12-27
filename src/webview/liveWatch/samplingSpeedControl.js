@@ -68,6 +68,7 @@
         "frequencyHz",
         "p95DurationMs",
         "limitedBy",
+        "unlimitedSuppressedReason",
         "hostHoldMs",
         "pauseReason",
         "missedDeadlines",
@@ -100,7 +101,14 @@
         } else if (m.effectiveIntervalMs !== undefined) {
             const targetHz = m.frequencyHz || requestedFrequencyHz;
             title = [
-                "Target: " + targetHz + " Hz",
+                ...(m.limitedBy === "radio"
+                    ? [
+                          m.unlimitedSuppressedReason === "radio"
+                              ? "Requested: unlimited"
+                              : "Requested: " + targetHz + " Hz",
+                          "Limited by: radio"
+                      ]
+                    : ["Target: " + targetHz + " Hz"]),
                 "Effective: " +
                     (1000 / m.effectiveIntervalMs).toFixed(1) +
                     " Hz (" +

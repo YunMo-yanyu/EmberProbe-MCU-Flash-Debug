@@ -60,7 +60,11 @@
             $("frequencyToggle").setAttribute("aria-label", t("lw.frequencyPresets"));
             if (unlimited && unlimitedState.suppressed)
                 field.title = t(
-                    unlimitedState.suppressed === "runtime" ? "lw.runtimeSamplingLimit" : "lw.unlimitedSuppressed"
+                    unlimitedState.suppressed === "radio"
+                        ? "radio.limited"
+                        : unlimitedState.suppressed === "runtime"
+                          ? "lw.runtimeSamplingLimit"
+                          : "lw.unlimitedSuppressed"
                 );
             else if (unlimitedState.active && unlimitedState.limitedBy)
                 field.title = `${t("lw.unlimitedTitle")} — ${t(

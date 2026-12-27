@@ -1725,6 +1725,26 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
             await session.stop({ discardPending: true });
         }
     );
+    await scenario("Radio limits report the compiled cadence and clear on slower requests", () => {
+        const session = new XrDapSamplingSession({ native: {}, xrdapMemoryAp: 0, xrdapRadioLimited: true }, {});
+        for (const [hz, unlimited, effective] of [
+            [1000, false, 100],
+            [50, true, 100],
+            [50, false, 50],
+            [100, false, 100]
+        ]) {
+            session.setSamplingPlan({
+                graphItems: [{ name: "v", address: 0x20000000, size: 4 }],
+                graphIntervalMs: 1000 / hz,
+                unlimited
+            });
+            const stats = session.stats();
+            assert.equal(stats.consumers.graphTargetHz, effective);
+            assert.equal(stats.effectiveIntervalMs, 1000 / effective);
+            assert.equal(stats.limitedBy, unlimited || hz > 100 ? "radio" : null);
+            assert.equal(stats.unlimitedSuppressedReason, unlimited ? "radio" : null);
+        }
+    });
     console.log("XRDAP session tests passed");
 })().catch((err) => {
     console.error(err);
