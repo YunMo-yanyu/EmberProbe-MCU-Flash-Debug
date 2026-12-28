@@ -6,6 +6,21 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+## [0.9.9-beta.1] - 2026-12-28
+
+### XR-DAP 无线调试与采样 / XR-DAP wireless debugging and sampling
+
+- 在 `v0.9.8` 基础上合入 XR-DAP 多槽无线配对、路由与对端身份绑定、部署确认绑定、侧栏无线目标单处显示及无线节流/实际图采样率报告。
+- Merge XR-DAP multi-slot wireless pairing, route and peer identity binding, deployment confirmation binding, unified sidebar wireless target display, and effective graph rate / wireless throttling reporting on top of `v0.9.8`.
+
+- 改善采样计划、实时频率切换、历史曲线与无线恢复保护；无线控制区与烧录卡片分离。
+- Improve sampling plans, live frequency switching, chart history, and radio recovery guards; keep radio controls separate from the flash card.
+
+### 修复 / Fixed
+
+- 修复隐藏波形标签页恢复前未测量 Webview 布局及对齐断言子像素取整问题。
+- Measure Webview layout before restoring hidden waveform tabs and allow subpixel rounding in Webview alignment assertions.
+
 ## [0.9.8] - 2026-12-27
 
 ### 扩展更新 / Extension updates
