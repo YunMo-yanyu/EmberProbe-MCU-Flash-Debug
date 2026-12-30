@@ -149,6 +149,12 @@ async function runDownload(host, vscode, resource) {
 
     const backend = flashResolved?.backend.id || host._samplingConfiguration?.status?.()?.backend || "openocd";
     const config = frontendConfiguration(vscode);
+    if (host._sampling.session?.options?.xrdapRadioRoute)
+        return fail(
+            Object.assign(new Error("Cannot flash through a radio-follow Live Watch session"), {
+                code: "XRDAP_RADIO_MUTATION"
+            })
+        );
     // Refuse before RTT and live watch are interrupted: a download that cannot reserve the probe changes nothing.
     try {
         host._probeCoordinator.assertAvailable("download", ["rtt", "liveWatch"]);

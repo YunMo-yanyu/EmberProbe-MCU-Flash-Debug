@@ -71,6 +71,7 @@ function createSessionHandlers(controller, getSession, startingLease) {
             session &&
             controller.session === session &&
             !controller.exitUnconfirmed &&
+            (!session.options?.xrdapRadioRoute || session.xrdapRadioVerified) &&
             (controller._drainingSession === session ||
                 (!controller.closing && !session.stopped && !session.connectionFailed))
         );
@@ -111,6 +112,7 @@ function createSessionHandlers(controller, getSession, startingLease) {
         onDisconnect: (err) => {
             const session = getSession();
             if (!session || controller.session !== session) return;
+            if (controller.host._probeConnectionService?.radio?.handleDisconnect(session)) return;
             const policy = sessionPolicyFor(session);
             if (policy.deferStartupDisconnect && !controller.running) {
                 session.startupDisconnect ??= err;
@@ -191,7 +193,12 @@ async function startStandaloneSamplingSession(controller, params) {
         controller.applySamplingPlan(session, controller.activeReadPlan());
         // Preflight may have adopted an overlay. Re-resolving now would select a different route.
         router.assertGeneration?.(resolved.generation);
+        const radio = controller.host._probeConnectionService?.radio;
+        await radio?.startCheck(session);
+        if (isCancelled()) return null;
         await session.start();
+        if (isCancelled()) return null;
+        await radio?.confirm(session);
         router.assertGeneration?.(resolved.generation);
         if (session.startupDisconnect) throw session.startupDisconnect;
         return session;
@@ -278,6 +285,8 @@ async function startStandaloneSamplingSession(controller, params) {
         }
     }
 
+    if (preparedOptions.xrdapRadioRoute && activeRoute.facet.supportsRadioFollow !== true)
+        throw backendError("XRDAP_RADIO_UNAVAILABLE", "Radio-follow Live Watch requires the native XR-DAP sampler");
     const create = (options, handlers) =>
         activeRoute.facet.createSession(options, handlers, controller._ManagedOpenOcdSession);
     try {

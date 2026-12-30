@@ -374,6 +374,13 @@ class RttController {
     start({ origin = "user" } = {}) {
         return this._enqueue(async () => {
             if (this.state === "running" || this.state === "starting") return this.status();
+            if (this.host._sampling?.session?.options?.xrdapRadioRoute) {
+                if (origin === "auto") return this.status();
+                throw rttError(
+                    "XRDAP_RADIO_MUTATION",
+                    "RTT writes its read pointer and cannot share radio-follow Live Watch"
+                );
+            }
             if (this.state === "stop-failed") throw this._exitUnconfirmed();
             if (origin === "auto" && (this.state !== "stopped" || !this._selectHost()?.session)) return this.status();
             const interrupts = this._interrupts;

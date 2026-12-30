@@ -153,6 +153,7 @@ class XrDapSamplingSession {
 
     get canWrite() {
         return (
+            !this.options.xrdapRadioRoute &&
             this._writeSupported &&
             !!this._handle &&
             !this.stopped &&
@@ -375,6 +376,12 @@ class XrDapSamplingSession {
         if (this.targetCheck && typeof this.handlers.onTargetIdentity === "function") {
             this.handlers.onTargetIdentity(this.targetCheck.checkId, identity);
         }
+        if (
+            this.options.xrdapRadioRoute &&
+            this.targetCheck?.expected?.uid &&
+            identity.uid.toUpperCase() !== this.targetCheck.expected.uid.toUpperCase()
+        )
+            throw targetMismatchError(this.targetCheck, identity, "uid");
         if (this.targetCheck?.expected && !sameTarget(this.targetCheck.expected, identity, this.target)) {
             const expected = this.targetCheck.expected;
             const mismatchField =
@@ -1001,6 +1008,10 @@ class XrDapSamplingSession {
 
     async rttControl(request) {
         if (request?.operation === "stop") return {};
+        if (this.options.xrdapRadioRoute)
+            throw Object.assign(new Error("RTT updates target memory and is unavailable in radio-follow mode"), {
+                code: "XRDAP_RADIO_MUTATION"
+            });
         const epoch = request?.expectedTargetEpoch ?? this.targetEpoch;
         return this._enqueue(() => {
             const memory = this._nativeMemory(epoch, MAX_TARGET_TRANSACTION_MS);

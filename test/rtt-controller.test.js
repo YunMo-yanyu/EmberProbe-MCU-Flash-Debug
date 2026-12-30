@@ -2066,6 +2066,26 @@ function makeController(host, options = {}) {
         }
     );
 
+    await scenario("RTT does not stop or share a read-only XR-DAP radio-follow session", async () => {
+        const tracked = { options: { xrdapRadioRoute: { key: "2:1:peer" } } };
+        const { controller } = makeController(
+            fakeHost({
+                _sampling: {
+                    running: true,
+                    session: tracked,
+                    stop() {
+                        assert.fail("must not stop Live Watch");
+                    },
+                    shareWithRtt() {
+                        assert.fail("must not rehome Live Watch");
+                    }
+                }
+            })
+        );
+        await rejectsCode(controller.start(), "XRDAP_RADIO_MUTATION");
+        await controller.start({ origin: "auto" });
+    });
+
     await scenario("defmt channel fails cleanly when no firmware ELF is selected", async () => {
         const host = fakeHost({
             readElfSymbols: () => ({ symbols: [], memory: { sections: [] } })

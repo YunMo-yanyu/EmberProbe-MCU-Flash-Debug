@@ -629,7 +629,9 @@ class MainViewProvider {
     _debugSamplingScope(watchKey = "") {
         return this.debugLaunch.managedGroup
             ? JSON.stringify([watchKey, this.debugLaunch.managedGroup.id, this._debugBridge.activeSession?.id || ""])
-            : watchKey;
+            : this._probeConnectionService?.radio?.historyKey
+              ? JSON.stringify([watchKey, "xrdap-radio", this._probeConnectionService.radio.historyKey])
+              : watchKey;
     }
     _syncDebugSampleContext() {
         if (!this.debugLaunch.managedGroup && !this._debugSampleGroup) return;

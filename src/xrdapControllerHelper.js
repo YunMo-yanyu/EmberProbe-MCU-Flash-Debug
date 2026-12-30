@@ -29,7 +29,7 @@ const bundledMemoryPorts = new WeakMap();
 const MAX_CACHED_MEMORY_PORTS = 32;
 
 function canFallbackXrDap(options, error) {
-    return !options.nativeOnly && FALLBACK_ERRORS.has(error.code);
+    return !options.nativeOnly && !options.xrdapRadioRoute && FALLBACK_ERRORS.has(error.code);
 }
 
 function readActivePlanContext(controller, activeItems) {

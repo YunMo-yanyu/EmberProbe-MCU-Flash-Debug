@@ -10,6 +10,7 @@ const { MainViewProvider } = require("./mainViewProvider");
 const { validateDebugConfiguration } = require("./services/debugConfiguration");
 const { CLEANUP_COMMAND } = require("./services/legacySkillsCleanup");
 const { ReplFocusRestorer } = require("./services/replFocus");
+const { COMMAND: XRDAP_RADIO_TARGET } = require("./services/xrdapRadioManager");
 const { broadcastWebviewSettings } = require("./services/webviewSettings");
 let activeProvider = null;
 
@@ -50,6 +51,7 @@ function activate(context) {
         vscode.window.registerWebviewPanelSerializer("emberprobe.liveWatch", {
             deserializeWebviewPanel: async (panel, state) => provider.restoreLiveWatchPanel(panel, state)
         }),
+        vscode.commands.registerCommand(XRDAP_RADIO_TARGET, () => provider._probeConnectionService.radio.choose()),
         vscode.commands.registerCommand(CLEANUP_COMMAND, () => provider.legacySkillsCleanup().remove()),
         vscode.commands.registerCommand("mcu-vscode.installMcpServer", () => provider.commandHandlers["mcu-vscode.installMcpServer"]()),
         vscode.commands.registerCommand("mcu-vscode.enableAgentAccess", () => provider.commandHandlers["mcu-vscode.enableAgentAccess"]()),

@@ -102,6 +102,14 @@ GDB 和 binutils 分开安装时，同时设置 `emberprobe.gdbPath` 和 `emberp
 | KitProg | 无法按序列号区分，同时只能连接一台 |
 | 其他 OpenOCD 适配器 | 直接交给 OpenOCD 处理 |
 
+### XR-DAP 无线切槽（Linux）
+
+在 Linux 上，支持多槽 USB 控制口的 XR-DAP 探针可直接从 EmberProbe 查看和切换活动槽，不需要安装 XR-DAP Host 或 CLI。保持原有的 USB 探针、目标与 ELF 设置；用命令面板的 **EmberProbe: 查看或切换 XR-DAP 目标** 或状态栏的 **XR-DAP** 选择已配对槽位。探针读回确认后，状态栏跟随硬件更新；板上按键切槽也会刷新状态栏。可选锁定只会暂停 Live Watch 的自动跟随，不会强制改回硬件槽。新版 Lite 固件在采样、调试或配对忙时可能拒绝板上切槽，此时先停止对应操作。上位机主动切换同一运行中的探针时会先停止 Live Watch。
+
+切换后，Live Watch 只自动恢复曾用同一 ELF 和芯片配置成功连接、能再次核对芯片 UID 的目标。首次使用新目标或更换 ELF 后，请确认 ELF 再点开始。每个无线槽与已配对探针身份保留独立波形历史。随时可以手动停止采样。
+
+跟随模式下的多槽探针只提供 Live Watch 读取，不开启写入、烧录、断点调试或 RTT（RTT 接收也要更新目标 RAM）。它不能排除其他应用或旧固件在两次检查之间改变物理路由。需要这些功能时请优先用专用有线探针。确认为旧固件且只想保持原有工作方式时，可在停止会话后关闭 `emberprobe.xrdap.followRadio`。Windows、macOS、串口和 TCP 仍沿用原有连接，不提供此 USB 切槽界面。Linux 需要系统 libusb 1.0 和已配置的 USB 访问权限。不要在 EmberProbe 与另一个无线管理工具中同时操作同一个探针。
+
 ### 网络探针
 
 CMSIS-DAP TCP 和 ST-Link TCP 在调试器脚本中配置，插件没有单独的设置面板。

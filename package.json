@@ -105,6 +105,10 @@
     },
     "commands": [
       {
+        "command": "mcu-vscode.xrdapRadioTarget",
+        "title": "EmberProbe: 查看或切换 XR-DAP 目标 / Show or select XR-DAP target"
+      },
+      {
         "command": "mcu-vscode.folderDebug",
         "title": "EmberProbe: 启动调试"
       },
@@ -478,6 +482,11 @@
             "maximum": 102400,
             "description": "当前扩展会话的采样历史磁盘占用上限（MiB）。修改立即生效；调高后可重新开始因写满停止的采样。退出时自动删除归档。 / Sampling history disk limit (MiB) for the current extension session. Changes apply immediately; raising the limit allows sampling stopped by a full archive to restart. Archives are deleted on exit.",
             "order": 4
+          },
+          "emberprobe.xrdap.followRadio": {
+            "type": "boolean",
+            "default": true,
+            "description": "在 Linux 上直接读取支持多槽的 XR-DAP USB 探针，并让 Live Watch 跟随活动槽。无需安装 Host CLI。关闭后恢复旧版连接方式，不提供跟随时的目标隔离。 / On Linux, follow the active slot of a supported XR-DAP USB probe in Live Watch, without an installed Host CLI. Disabling restores legacy connection handling without follow-mode target isolation."
           },
           "emberprobe.xrdap.spec": {
             "type": "string",

@@ -68,6 +68,7 @@ function explicitEndpointDescriptor(spec) {
 function createXrDapSamplingFacet(host, config, getRouter, isAvailable, modules) {
     return {
         workerFactoryId: "xrdap",
+        supportsRadioFollow: true,
         recoveringKey: "live.xrdapReadRecovering",
         startBeforeDefer: true,
         limits: () => XRDAP_SAMPLING_LIMITS,
@@ -149,6 +150,7 @@ function createXrDapSamplingFacet(host, config, getRouter, isAvailable, modules)
             );
         },
         isFallbackError(error, preparedOptions = null) {
+            if (preparedOptions?.xrdapRadioRoute || error?.xrdapOptions?.xrdapRadioRoute) return false;
             if (error?.code === "XRDAP_UNSUPPORTED_PLAN") return true;
             return canFallbackXrDap(preparedOptions || error?.xrdapOptions || {}, error || {});
         },

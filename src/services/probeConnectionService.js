@@ -49,6 +49,7 @@ function mergedIdentity(previous, identity, target) {
 class ProbeConnectionService {
     constructor(options) {
         this.getConfig = options.getConfig;
+        this.radio = options.radio || null;
         this.onSelectionRequired = options.onSelectionRequired || (() => {});
         this.prepareConnection =
             options.prepareConnection ||
@@ -82,6 +83,7 @@ class ProbeConnectionService {
 
     dispose() {
         this.stopMismatchListener();
+        this.radio?.dispose();
     }
 
     // Automatic mode: neither an explicit request serial nor a workspace pick for the interface script
@@ -390,6 +392,8 @@ class ProbeConnectionService {
                 const prepared = await this.prepareConnection(request, preparationOptions);
                 this.beforePrepare();
                 const result = prepared;
+                const radioRoute = await this.radio?.prepare(result, options.radioReadOnly === true);
+                this.beforePrepare();
                 const current = this._effectiveSettingsIdentity(this.getConfig());
                 if (
                     JSON.stringify(current) !== expectedSettings ||
@@ -407,15 +411,20 @@ class ProbeConnectionService {
                 // Every operation in automatic mode checks its target chip right after init.
                 const checked =
                     automatic && (picked || ["unique-device", "script-default"].includes(result.selection?.probe));
-                const targetCheck = checked
-                    ? Object.freeze({
-                          checkId: randomUUID(),
-                          probe: request.probe,
-                          target: request.target,
-                          deviceId: result.deviceId || "",
-                          expected: expected ? Object.freeze({ ...expected }) : null
-                      })
-                    : null;
+                const targetCheck =
+                    checked || radioRoute
+                        ? Object.freeze({
+                              checkId: randomUUID(),
+                              probe: request.probe,
+                              target: request.target,
+                              deviceId: result.deviceId || "",
+                              expected: radioRoute
+                                  ? radioRoute.expected || null
+                                  : expected
+                                    ? Object.freeze({ ...expected })
+                                    : null
+                          })
+                        : null;
                 if (targetCheck) {
                     this.issuedChecks.set(targetCheck.checkId, targetCheck);
                     if (this.issuedChecks.size > MAX_ISSUED_CHECKS)
@@ -427,6 +436,7 @@ class ProbeConnectionService {
                     ...(samplingSpeed === undefined ? {} : { samplingAdapterSpeedKhz: samplingSpeed }),
                     selection: Object.freeze({ ...result.selection, ...(picked ? { probe: "target-chip" } : {}) }),
                     ...(targetCheck ? { targetCheck } : {}),
+                    ...(radioRoute ? { xrdapRadioRoute: radioRoute } : {}),
                     ...(result.selectionIdentity
                         ? { selectionIdentity: Object.freeze({ ...result.selectionIdentity }) }
                         : {}),
@@ -506,6 +516,7 @@ class ProbeConnectionService {
     }
 
     async recordSuccess(connection) {
+        if (connection?.xrdapRadioRoute) return; // A USB host can refer to a different MCU on the next route.
         if (connection?.targetCheck) return this.recordTarget(connection);
         if (
             !connection ||

@@ -175,6 +175,7 @@ const TEST_GROUPS = Object.freeze({
         "write-connection.test.js",
         "xrdap-core.test.js",
         "xrdap-plan.test.js",
+        "xrdap-radio-control.test.js",
         "xrdap-rtt.test.js",
         "xrdap-session.test.js"
     ]),

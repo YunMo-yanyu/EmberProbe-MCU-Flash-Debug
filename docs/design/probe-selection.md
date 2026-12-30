@@ -118,6 +118,14 @@ J-Link 不走这个后端，因此 J-Link 读取成功与此故障可以同时�
 
 后端命令语义见 [OpenOCD 适配器文档](https://openocd.org/doc/html/Debug-Adapter-Configuration.html) 和 [ST-Link 后端实现](https://github.com/openocd-org/openocd/blob/master/src/jtag/drivers/stlink_usb.c)。
 
+## XR-DAP 多槽跟随
+
+Linux 上，`XrDapRadioManager` 使用已有 Koffi 与系统 libusb 查询精确 USB 序列号、唯一 DAPv2 接口和本机 EP0 控制口。它不会占用、分离或重置 USB 接口，也不启动 Host CLI。已有 XR-DAP FFI 继续承担数据采样。控制请求与应答对在管理器内排队；未收到明确的 OUT 确认，不可领取另一应用可能等待的应答。不并行运行第二个管理同一探针的程序。
+
+EP0 设置和槽表交叉校验；槽位身份由配对 UID 与 link ID 组成。软件选择写入前复查快照、写入后读回，无自动重试写命令。已确认的目标与 ELF 摘要、MCU UID 一起记录在当前扩展进程中；兼容性缓存不跨启动。用独立历史范围隔离不同绑定，共享探针不能把旧会话结果当成新目标。连接确认核对实际角色，失去确认时暂停交付，检测到变更即结束旧会话。没有可靠的固件代际或原子租约时，轮询只能检测变化，不能证明采样点和切换绝对隔离。手动锁定只约束本插件启动和恢复，不约束固件按键。
+
+多槽跟随连接禁止写入、烧录、调试和会写目标读指针的普通 RTT，并且不得回落到 OpenOCD 来绕开这一限制。识别不到多槽控制能力的平台维持原行为；曾确认具备控制能力的探针遇到 USB 超时、STALL 或协议异常时不能降级为旧路径。未知固件的 STALL 也不能作为明确的“不支持”应答。待验证：实际物理 USB 切槽、固件忙状态、采样负载、较旧固件和 Windows 的独立控制传输。
+
 ## Near-DAP
 
 Near-DAP 作为 `workspace-selected` 主后端注册在 `src/backends/nearDap/`（`emberprobe.backend = "near-dap"`），对外提供星闪无线（SLE）、USB 有线直连与局域网 Wi-Fi 三种链路模式，不干扰 `openocd` / `probe-rs` 基线，也不受 `xrdap` 叠加层（`overlayTargets: ["openocd"]`）接管。

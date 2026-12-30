@@ -214,7 +214,7 @@ function createOpenOcdSamplingFacet(host, currentConfig, sessionCtor) {
             }
             const { cwd } = host._commandContext();
             const connection = await host._probeConnectionService.prepare(
-                { executable, probe: debuggerCfg, target: mcuCore, sampling: true },
+                { executable, probe: debuggerCfg, target: mcuCore, sampling: true, radioReadOnly: !ctx.sharedWithRtt },
                 ctx.interactive === true
             );
             ctx.assertActive?.();

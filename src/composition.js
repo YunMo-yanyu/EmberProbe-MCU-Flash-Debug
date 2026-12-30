@@ -17,6 +17,7 @@ const { PeripheralWriteAuthorization } = require("./peripheralWriteAuthorization
 const { FlashAuthorization } = require("./flashAuthorization");
 const { RttInputAuthorization } = require("./rttInputAuthorization");
 const { ProbeCoordinator } = require("./probeCoordinator");
+const { XrDapRadioManager } = require("./services/xrdapRadioManager");
 const { CACHE_KEYS } = require("./cacheKeys");
 const { inspectElf } = require("./elfFile");
 const { ExternalDebugService } = require("./services/externalDebugService");
@@ -167,6 +168,7 @@ function createProbeServices(host, context, vscode) {
         }
     });
     const probeConnectionService = new ProbeConnectionService({
+        radio: new XrDapRadioManager(host, vscode),
         getConfig: () => host._configurationStore.snapshot(),
         getSuccessfulConnection: () => host._connectedProbes.selection().get(),
         saveSuccessfulConnection: (value) =>
