@@ -669,6 +669,142 @@ assert.deepStrictEqual(
 );
 assert.strictEqual(runtime.displayUnavailableRows(partial, "partial", 64, null, true).length, 2);
 
-console.log(
-    "Pointer display, summaries, raw state, chart exclusion and saved paths passed / both webviews, DWARF 4 and 5"
+// Runtime std::array summary keeps semantic paths (without ._M_elems) and preserves outer typeName on branches.
+const rtArrayLayout = {
+    kind: "class",
+    typeName: "struct ControlState",
+    byteSize: 32,
+    members: [
+        {
+            name: "yaw",
+            offset: 0,
+            byteSize: 32,
+            typeName: "struct std::array<YawCtrl, 2>",
+            kind: "struct",
+            compositeLayout: {
+                kind: "struct",
+                typeName: "struct std::array<YawCtrl, 2>",
+                byteSize: 32,
+                stdSummary: { kind: "value", targets: ["_M_elems"] },
+                members: [
+                    {
+                        name: "_M_elems",
+                        offset: 0,
+                        byteSize: 32,
+                        typeName: "_Type",
+                        kind: "array",
+                        memberRole: "internal",
+                        compositeLayout: {
+                            kind: "array",
+                            typeName: "_Type",
+                            byteSize: 32,
+                            totalElements: 2,
+                            elementType: {
+                                kind: "struct",
+                                typeName: "struct YawCtrl",
+                                byteSize: 16,
+                                compositeLayout: {
+                                    kind: "struct",
+                                    typeName: "struct YawCtrl",
+                                    byteSize: 16,
+                                    members: [
+                                        {
+                                            name: "target",
+                                            offset: 0,
+                                            byteSize: 4,
+                                            typeName: "float",
+                                            watchType: "f32",
+                                            kind: "scalar"
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]
+};
+const rtArraySymbol = {
+    name: "rtArray",
+    address: 0x24000000,
+    size: 32,
+    isComposite: true,
+    compositeLayout: rtArrayLayout,
+    runtimeLayout: {
+        root: 0,
+        types: [
+            { kind: "class", typeName: "ControlState", byteSize: 32, fields: [{ name: "yaw", type: 1, offset: 0 }] },
+            {
+                kind: "class",
+                typeName: "std::array<YawCtrl, 2>",
+                byteSize: 32,
+                stl: "array",
+                args: [4],
+                fields: [{ name: "_M_elems", type: 2, offset: 0, memberRole: "internal" }]
+            },
+            { kind: "alias", typeName: "_Type", byteSize: 32, target: 3 },
+            { kind: "array", typeName: "YawCtrl[2]", byteSize: 32, count: 2, target: 4 },
+            { kind: "class", typeName: "YawCtrl", byteSize: 16, fields: [{ name: "target", type: 5, offset: 0 }] },
+            { kind: "scalar", typeName: "float", byteSize: 4, watchType: "f32" }
+        ]
+    }
+};
+const rtBranches = new Map();
+const rtLeaves = runtime.displayLayoutLeaves(rtArraySymbol, rtArrayLayout, "rtArray", rtArraySymbol.address, {
+    onBranch: (path, typeName) => rtBranches.set(path, typeName)
+});
+assert.deepStrictEqual(
+    rtLeaves.map((leaf) => leaf.path),
+    ["rtArray.yaw[0].target", "rtArray.yaw[1].target"]
 );
+assert.strictEqual(rtBranches.get("rtArray.yaw"), "struct std::array<YawCtrl, 2>");
+const normalizedRtLeaves = require("../src/validation").normalizeWatchList(
+    rtLeaves.map((leaf) => ({ name: leaf.path, type: leaf.type })),
+    [rtArraySymbol],
+    { allowDynamicLeaf: true }
+);
+assert.strictEqual(normalizedRtLeaves.length, 2);
+assert.strictEqual(normalizedRtLeaves[1].name, "rtArray.yaw[1].target");
+
+// saveSidebarWatch echoes the normalized list when items are dropped or renamed, and skips echo when unchanged.
+(async () => {
+    const { SIDEBAR_ROUTES } = require("../src/controllers/sidebarRoutes");
+    let stored = [];
+    const posted = [];
+    const host = {
+        _watchListsReady: () => true,
+        _saveWatchList: async (_key, items) => {
+            stored = items.filter((item) => !item.name.includes("._M_elems"));
+        },
+        _scalarWatchList: () => stored,
+        _watchListWithDisplayNames: () => stored,
+        _syncSidebarTarget: () => {}
+    };
+    await SIDEBAR_ROUTES.saveSidebarWatch(
+        { host, post: (msg) => posted.push(msg) },
+        { items: [{ name: "rtArray.yaw._M_elems[1].target" }] }
+    );
+    assert.deepStrictEqual(posted, [{ type: "sidebarWatchList", items: [] }]);
+
+    posted.length = 0;
+    await SIDEBAR_ROUTES.saveSidebarWatch(
+        { host, post: (msg) => posted.push(msg) },
+        { items: [{ name: "rtArray.yaw[1].target" }] }
+    );
+    assert.deepStrictEqual(posted, []);
+
+    host._watchListsReady = () => false;
+    await SIDEBAR_ROUTES.saveSidebarWatch(
+        { host, post: (msg) => posted.push(msg) },
+        { items: [{ name: "rtArray.yaw._M_elems[1].target" }] }
+    );
+    assert.deepStrictEqual(posted, []);
+    console.log(
+        "Pointer display, summaries, raw state, chart exclusion and saved paths passed / both webviews, DWARF 4 and 5"
+    );
+})().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

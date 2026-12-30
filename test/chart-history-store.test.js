@@ -1188,3 +1188,19 @@ async function worker() {
     console.error(error);
     process.exitCode = 1;
 });
+
+scenario("Pixel envelope keeps both single-sample spikes in a dense flat trace", () => {
+    const store = new ChartHistoryStore();
+    store.configure("xr", [{ name: "v", type: "f32" }]);
+    store.append(
+        "xr",
+        Array.from({ length: 10000 }, (_, t) => ({ name: "v", t, value: t === 4000 ? 100 : t === 4001 ? -100 : 0 })),
+        9999
+    );
+    const points = store.viewport("xr", ["v"], { min: 0, max: 9999 }, 100).series[0].arr;
+    assert.deepStrictEqual(
+        points.filter((p) => p.v).map((p) => p.v),
+        [100, -100]
+    );
+    assert.ok(points.length <= 600);
+});

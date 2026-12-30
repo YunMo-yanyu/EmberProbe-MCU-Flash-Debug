@@ -1311,6 +1311,11 @@ EmberProbePageZoom.create({
 window.EmberProbeMessages.connect(window, {
     ...dataBreakpoints.routes,
     memoryAnalysis: (m) => memoryView?.receive(m),
+    radioTarget: ({ label }) => {
+        const pin = document.getElementById("radioPin");
+        pin.hidden = !label;
+        pin.textContent = label ? t("radio.workspace") + " · " + label : "";
+    },
     initSuccess: () => setStat("ready", "sb.ready"),
     ...agentControls.routes,
     agentAccess: (m) => renderAgentAccess(m),

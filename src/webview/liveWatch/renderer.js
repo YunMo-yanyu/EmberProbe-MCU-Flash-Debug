@@ -634,7 +634,9 @@ function setLang(l) {
     document.documentElement.lang = LANG === "zh" ? "zh-CN" : "en";
     rerenderLive();
 }
-function updateRun() {
+function updateRun(pending = starting) {
+    starting = pending;
+    samplingSpeedControl.setRunning(running, starting);
     var b = $("run");
     b.disabled = starting;
     b.textContent = starting ? t("lw.starting") : running ? t("lw.stopSampling") : t("lw.startSampling");
@@ -1169,19 +1171,15 @@ function start() {
     var frequencyHz = selectedFrequencyHz();
     requestedFrequencyHz = frequencyHz;
     renderUnlimited(true);
-    starting = true;
-    samplingSpeedControl.setRunning(running, starting);
-    updateRun();
+    updateRun(true);
     setStatusKey("lw.starting");
     post({ type: "start", items: state.watch, frequencyHz: frequencyHz });
 }
 function stop() {
     if (!running && !starting) return;
-    starting = false;
-    samplingSpeedControl.setRunning(running, starting);
+    updateRun(false);
     post({ type: "stop" });
     setStatusKey("lw.stopping");
-    updateRun();
 }
 function clearHistory(clearArchive = true, revision = historyRevision + 1) {
     historyRevision = revision;
@@ -2002,7 +2000,7 @@ $("chartRangeFill").addEventListener("pointerdown", function (e) {
     fill.addEventListener("pointercancel", end);
 });
 function loop(now) {
-    draw(now);
+    if (!lastDraw || now - lastDraw >= 16 || chartState.fastDirty) draw(now);
     drawFrequencyMotion(now);
     requestAnimationFrame(loop);
 }
@@ -2231,8 +2229,7 @@ window.EmberProbeMessages.connect(window, {
             $("rate").textContent = rateText(m.actualHz, m.bytesPerSecond);
         }
         $("rate").title = samplingSpeedControl.formatRateTitle(m, requestedFrequencyHz, archiveRemainingSeconds());
-        starting = false;
-        updateRun();
+        updateRun(false);
         if (m.error && (m.key || m.message != null)) setStatusMsg(m, "error", "live");
         else if (m.severity === "warning" && (m.key || m.message != null)) setStatusMsg(m, "warning", "live");
         else if (running) panelNotice("live", null);
@@ -2242,6 +2239,7 @@ window.EmberProbeMessages.connect(window, {
     },
     liveError: function (m) {
         if (!variableEntry.onError(m)) return;
+        if (starting) updateRun(false);
         if (!m.key && !m.message) return setStatusMsg({ key: "lw.error" }, "error", "live");
         // A raw OpenOCD line cannot be translated, so a localized title says what it is.
         var raw = !m.key && !(m.diagnostic && m.diagnostic.code);

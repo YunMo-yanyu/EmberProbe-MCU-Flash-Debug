@@ -199,7 +199,12 @@ class ChartHistoryFeed {
             batch.revision !== (entry.historyRevision || 0)
         )
             return;
-        batch.samples.sort((a, b) => a.t - b.t);
+        for (let i = 1; i < batch.samples.length; i++) {
+            if (batch.samples[i].t < batch.samples[i - 1].t) {
+                batch.samples.sort((a, b) => a.t - b.t);
+                break;
+            }
+        }
         const pending = (this.pendingAppends ||= new Set());
         const task = this.host._chartHistory
             .request("append", [batch.scope, batch.samples, batch.tick], batch.bytes)

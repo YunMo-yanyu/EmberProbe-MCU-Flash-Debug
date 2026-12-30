@@ -27,9 +27,9 @@
         const bases = new Map();
         if (norm)
             for (const s of series) {
-                if (!bases.has(s.item.name))
-                    bases.set(s.item.name, originFor(series.filter((item) => item.item.name === s.item.name)));
+                if (bases.get(s.item.name) == null) bases.set(s.item.name, originFor([s]));
             }
+        if (origin === null && !norm) return { origin, series };
         return {
             origin,
             series: series.map((s) => {
@@ -91,7 +91,11 @@
         const screenY = inspection.screenY;
         if (!chartState.prepared || chartState.prepared.source !== series || chartState.prepared.key !== norm) {
             const value = offsetSeries(series, norm);
-            const ranges = value.series.map((s) => VP.summarizeRanges(s.arr));
+            const summaries = (chartState.rangeCache ||= new WeakMap());
+            const ranges = value.series.map(({ arr }) => {
+                if (!summaries.has(arr)) summaries.set(arr, VP.summarizeRanges(arr));
+                return summaries.get(arr);
+            });
             chartState.prepared = { source: series, key: norm, value, ranges };
         }
         const prepared = chartState.prepared.value;

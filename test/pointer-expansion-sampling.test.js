@@ -230,12 +230,15 @@ const member = (tree, name) => tree.members.find((entry) => entry.name === name)
         { name: "g.node.value.inner.x", type: "i32", address: base, runtimeOwner: "g.node.value" }
     ]);
     assert.strictEqual(merged.find((item) => item.name === "g.node.value.inner.x").runtimeOwner, "g.node.value");
+    const { runtimeLayout: graphForRead, compositeLayout: layoutForRead, ...descriptor } = watches[1];
+    assert.ok(graphForRead);
+    assert.equal(layoutForRead, null);
     assert.deepStrictEqual(
         buildChartHistoryItems([watches[1]], elf, [
             { name: "g.node.value.a", type: "i32", runtimeOwner: "g.node.value" }
         ]),
-        [watches[1]],
-        "leaves of a removed runtime object are dropped"
+        [descriptor],
+        "only the selected scalar descriptor survives removal of its runtime owner"
     );
 
     // Host: expanded-only records opened parts; off records everything parsed; both reach the archive.

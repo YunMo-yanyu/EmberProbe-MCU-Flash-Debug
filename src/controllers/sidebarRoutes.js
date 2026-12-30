@@ -56,6 +56,11 @@ function initCheck({ host, post }) {
     host._sidebarDataBreakpoints?.changed();
     // Acknowledge the webview's init check directly
     post({ type: "initSuccess" });
+    if (host._context?.workspaceState)
+        post({
+            type: "radioTarget",
+            label: require("../services/xrdapRadio").targetLabel(host._context.workspaceState)
+        });
     if (host._postBackendStatus && host._backendRouter) host._postBackendStatus(post);
     else if (host._samplingConfiguration) post(host._samplingConfiguration.status());
     if (host._connectedProbes.driverSwitching) post({ type: "probeDriverSwitch", busy: true });
@@ -346,10 +351,23 @@ const SIDEBAR_ROUTES = {
         }
     },
     saveSidebarWatch: async ({ host, post }, message) => {
+        const requested = Array.isArray(message.items) ? message.items : [];
         try {
-            await host._saveWatchList(CACHE_KEYS.sidebarWatchList, Array.isArray(message.items) ? message.items : [], {
+            await host._saveWatchList(CACHE_KEYS.sidebarWatchList, requested, {
                 syncSidebar: false
             });
+            // Sync back only when normalization dropped or renamed items, avoiding UI churn on valid edits.
+            if (host._watchListsReady?.() !== false && typeof host._scalarWatchList === "function") {
+                const persisted = host._scalarWatchList(CACHE_KEYS.sidebarWatchList);
+                const changed =
+                    persisted.length !== requested.length ||
+                    persisted.some((item, index) => item?.name !== requested[index]?.name);
+                if (changed)
+                    post({
+                        type: "sidebarWatchList",
+                        items: host._watchListWithDisplayNames(CACHE_KEYS.sidebarWatchList)
+                    });
+            }
         } catch (error) {
             host._syncSidebarTarget(post, true);
             post({ type: "sidebarDataBreakpointError", message: error.message });

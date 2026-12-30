@@ -1,5 +1,6 @@
 "use strict";
 const path = require("path");
+const { unpackFrames } = require("./sampling/framePacket");
 const { Worker } = require("worker_threads");
 const { clampSamplingIntervalMs } = require("./samplingFrequency");
 const { deserializeError } = require("./services/errorEnvelope");
@@ -115,6 +116,7 @@ class SamplingSession {
                             (batch.generation !== this.generation || !this.deliveryEnabled || this.stopping)
                         )
                             continue;
+                        if (batch.packet) batch.frames = unpackFrames(batch.packet);
                         // Backlog drops and connection recovery mark gaps before later samples.
                         if (batch.gap) this.handlers.onSampleGap?.(batch.gap);
                         else if (batch.frames) {
@@ -239,10 +241,20 @@ class SamplingSession {
         this.generation++;
         this.notify("setSamplingPlan", [plan]);
     }
+    // Rate changes retain the same variables and target. Let the worker drain the old
+    // subscription into the current generation before starting the new period.
+    trySetUnlimited(unlimited) {
+        if (!this.capabilities?.hotRateChange || !this._samplingPlan) return false;
+        this._samplingPlan = { ...this._samplingPlan, unlimited };
+        this.notify("setSamplingPlan", [this._samplingPlan]);
+        return true;
+    }
     setIntervalMs(value) {
         const minMs = this.limits?.minIntervalMs ?? 5;
         const maxMs = this.limits?.maxIntervalMs ?? 10000;
         this.options.intervalMs = clampSamplingIntervalMs(value, 100, minMs, maxMs);
+        if (this._samplingPlan)
+            this._samplingPlan = { ...this._samplingPlan, graphIntervalMs: this.options.intervalMs };
         this.notify("setIntervalMs", [this.options.intervalMs]);
     }
     stats() {

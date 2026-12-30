@@ -95,6 +95,143 @@ function subscriptionTiming(hz, hasGraph, hasSidebar, unlimited, unlimitedPeriod
     return { periodUs, graphDiv: 1, sidebarDiv: Math.ceil(SIDEBAR_PERIOD_US / periodUs) };
 }
 
+function unwrapRuntimeAlias(layout, start) {
+    let cur = start;
+    for (let depth = 0; cur?.kind === "alias" && depth < 16; depth++) {
+        if (cur.unobservable || cur.stl) return null;
+        const next = layout.types[cur.target];
+        if (!Number.isSafeInteger(cur.target) || (cur.byteSize != null && cur.byteSize !== next?.byteSize)) return null;
+        cur = next;
+    }
+    return !cur || cur.kind === "alias" ? null : cur;
+}
+
+function arrayStorage(layout, node) {
+    const length = /^std::array<.+,\s*(\d+)[uUlL]*>$/.exec(node.typeName);
+    const field = node.fields?.[0];
+    if (
+        !length ||
+        node.fields?.length !== 1 ||
+        field?.name !== "_M_elems" ||
+        field.offset !== 0 ||
+        field.isBase ||
+        field.virtual ||
+        field.unobservable ||
+        field.expression != null ||
+        field.bitSize != null ||
+        field.bitOffset != null ||
+        field.dataBitOffset != null
+    )
+        return null;
+    const array = unwrapRuntimeAlias(layout, layout.types[field.type]);
+    if (
+        array?.kind !== "array" ||
+        array.unobservable ||
+        array.stl ||
+        array.byteSize !== node.byteSize ||
+        array.count !== Number(length[1]) ||
+        !array.count ||
+        (node.args?.length &&
+            unwrapRuntimeAlias(layout, layout.types[node.args[0]]) !==
+                unwrapRuntimeAlias(layout, layout.types[array.target]))
+    )
+        return null;
+    return array;
+}
+
+// A runtime graph describes the entire object, even for a plain member of a class
+// containing unrelated pointers. Only follow explicit, constant offsets inside the
+// validated root.
+function fixedGraphScalar(watch) {
+    const { runtimeLayout: layout, runtimeSegments: path, address, size } = watch;
+    if (!Array.isArray(layout?.types) || !Array.isArray(path) || !path.length || path.length > 64) return null;
+    if (
+        !Number.isSafeInteger(address) ||
+        address < 0 ||
+        !Number.isSafeInteger(size) ||
+        watch.runtimeSeparateRead ||
+        watch.runtimeExpanded?.length ||
+        watch.isComposite ||
+        watch.runtimeLeaf ||
+        watch.isReference ||
+        watch.runtimeReferencePath ||
+        watch.isPointer ||
+        watch.derefPath ||
+        watch.bitSize != null ||
+        address + size > 0x100000000
+    )
+        return null;
+    if (!watch.runtimeRanges?.some((r) => address >= r.start && address + size <= r.end)) return null;
+    let node = unwrapRuntimeAlias(layout, layout.types[layout.root]);
+    if (node?.byteSize !== size || size <= 0) return null;
+    let offset = 0;
+    for (const step of path) {
+        node = unwrapRuntimeAlias(layout, node);
+        if (!node || node.unobservable) return null;
+        if (node.stl === "array") {
+            node = arrayStorage(layout, node);
+            if (!node) return null;
+            if (step?.kind === "member" && step.name === "_M_elems") continue;
+        } else if (node.stl) return null;
+        let child;
+        let delta;
+        if (step?.kind === "member" && (node.kind === "class" || node.kind === "struct")) {
+            const fields = node.fields?.filter((field) => field.name === step.name);
+            if (fields?.length !== 1) return null;
+            const field = fields[0];
+            if (
+                field.unobservable ||
+                field.isBase ||
+                field.virtual ||
+                field.expression != null ||
+                field.memberRole ||
+                field.bitSize != null ||
+                field.bitOffset != null ||
+                field.dataBitOffset != null
+            )
+                return null;
+            child = unwrapRuntimeAlias(layout, layout.types[field.type]);
+            delta = field.offset;
+        } else if (step?.kind === "index" && node.kind === "array") {
+            if (
+                !Number.isSafeInteger(step.index) ||
+                step.index < 0 ||
+                !Number.isSafeInteger(node.count) ||
+                step.index >= node.count
+            )
+                return null;
+            child = unwrapRuntimeAlias(layout, layout.types[node.target]);
+            if (!child || child.byteSize * node.count !== node.byteSize) return null;
+            delta = step.index * child.byteSize;
+        } else return null;
+        if (
+            !Number.isSafeInteger(delta) ||
+            delta < 0 ||
+            !Number.isSafeInteger(child?.byteSize) ||
+            child.byteSize <= 0 ||
+            delta + child.byteSize > node.byteSize
+        )
+            return null;
+        offset += delta;
+        node = child;
+    }
+    node = unwrapRuntimeAlias(layout, node);
+    if (
+        !node ||
+        node.kind !== "scalar" ||
+        node.unobservable ||
+        node.stl ||
+        node.isMemberPointer ||
+        node.isBoolean ||
+        node.enumInfo ||
+        node.watchType !== watch.type ||
+        !/^(?:[iu](?:8|16|32|64)|f(?:32|64))$/.test(watch.type) ||
+        node.byteSize * 8 !== Number(watch.type.slice(1))
+    )
+        return null;
+    return { address: address + offset, size: node.byteSize };
+}
+
 module.exports = {
     DEFAULT_UNLIMITED_PERIOD_US,
     MIN_PERIOD_US,
@@ -105,5 +242,6 @@ module.exports = {
     alignedReadChunks,
     mergeOverlappingRanges,
     gcd,
-    subscriptionTiming
+    subscriptionTiming,
+    fixedGraphScalar
 };

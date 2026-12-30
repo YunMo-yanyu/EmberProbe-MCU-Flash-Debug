@@ -697,6 +697,140 @@ async function testStopCancelsReadRecovery() {
     assert.deepStrictEqual(errors, []);
 }
 
+async function testReadError0x1fStepsDownClock() {
+    const clock = new FakeClock();
+    let starts = 0;
+    let tick = 0;
+    let items = [];
+    let sampling = false;
+    const { native, connects } = createSubStartNative((_handle, _period, _drop, nextItems) => {
+        items = nextItems;
+        tick = 0;
+        starts++;
+        sampling = true;
+    });
+    const origReadStatic = native.readStatic;
+    native.readStatic = async (handle, reqItems) => {
+        if (reqItems[0]?.name === "uwTick" && starts <= 2) {
+            return reqItems.map(() => ({ status: 0x1f, bytes: Buffer.alloc(0) }));
+        }
+        return origReadStatic(handle, reqItems);
+    };
+    const { subPoll, subStop } = native;
+    native.subPoll = async (_handle, outBuf) => {
+        const meta = await subPoll();
+        if (!sampling) return { ...meta, samplingOnProbe: false };
+        const probeUs = clock.now() * 1000;
+        const failBitmap = starts <= 2 ? 1 : 0;
+        packTestFrames(
+            [{ tick, probeUs, hostUnixUs: probeUs, presentBitmap: 1, failBitmap, values: [42] }],
+            items.length
+        ).copy(outBuf);
+        tick += 10;
+        return { ...meta, writtenFrames: 1, suggestedWaitMs: 50, samplingOnProbe: true };
+    };
+    native.subStop = async () => {
+        await subStop();
+        sampling = false;
+    };
+    const statuses = [];
+    const errors = [];
+    const session = new XrDapSamplingSession(
+        { spec: "usb:XRobot-XRDAP-AABB", clockHz: 8_000_000, clock, native, xrdapMemoryAp: 0 },
+        {
+            onStatus: (message) => statuses.push(message),
+            onDisconnect: (error) => errors.push(error)
+        }
+    );
+    session.setSamplingPlan({
+        graphItems: [{ name: "uwTick", address: 0x2000274c, size: 4 }],
+        graphIntervalMs: 5
+    });
+    session.setSamplingEnabled(true);
+    await session.start();
+    await clock.advance(4500);
+    assert.deepStrictEqual(connects, [8_000_000, 4_000_000, 2_000_000]);
+    assert.deepStrictEqual(session.clockFallback, { from: 8000, to: 2000 });
+    assert.strictEqual(session.stats().adapterSpeedKhz, 2000);
+    assert.strictEqual(session.stats().xrdapReadRecovery.state, "recovered");
+    assert.ok(statuses.some((s) => s.key === "live.xrdapClockFallback" && s.params?.to === 4000));
+    assert.ok(statuses.some((s) => s.key === "live.xrdapClockFallback" && s.params?.to === 2000));
+    assert.deepStrictEqual(errors, []);
+    await session.stop();
+}
+
+async function testWirelessReadError0x1fEntersRadioRecovery() {
+    const clock = new FakeClock();
+    let starts = 0;
+    let tick = 0;
+    let items = [];
+    let sampling = false;
+    const { native, connects } = createSubStartNative((_handle, _period, _drop, nextItems) => {
+        items = nextItems;
+        tick = 0;
+        starts++;
+        sampling = true;
+    });
+    const origReadStatic = native.readStatic;
+    native.readStatic = async (handle, reqItems) => {
+        if (reqItems[0]?.name === "uwTick" && starts <= 3) {
+            return reqItems.map(() => ({ status: 0x1f, bytes: Buffer.alloc(0) }));
+        }
+        if (reqItems.some((item) => item.addr >= 0x1ff1e800 && item.addr <= 0x1ff1e808)) {
+            return reqItems.map((item) => ({
+                status: 0,
+                value: item.addr === 0x1ff1e800 ? 0x001e0018 : item.addr === 0x1ff1e804 ? 0x32335107 : 0x37393935
+            }));
+        }
+        return origReadStatic(handle, reqItems);
+    };
+    const { subPoll, subStop } = native;
+    native.subPoll = async (_handle, outBuf) => {
+        const meta = await subPoll();
+        if (!sampling) return { ...meta, samplingOnProbe: false };
+        const probeUs = clock.now() * 1000;
+        const failBitmap = starts <= 3 ? 1 : 0;
+        packTestFrames(
+            [{ tick, probeUs, hostUnixUs: probeUs, presentBitmap: 1, failBitmap, values: [99] }],
+            items.length
+        ).copy(outBuf);
+        tick += 10;
+        return { ...meta, writtenFrames: 1, suggestedWaitMs: 50, samplingOnProbe: true };
+    };
+    native.subStop = async () => {
+        await subStop();
+        sampling = false;
+    };
+    const errors = [];
+    const serial = "XRobot-XRDAP-30EDA006A4D0";
+    const remoteIdentity = "HOST/1/50787D09193C/CD6A48E3";
+    const session = new XrDapSamplingSession(
+        {
+            spec: "usb:" + serial,
+            target: "stm32h7x.cfg",
+            clockHz: 8_000_000,
+            clock,
+            native,
+            xrdapMemoryAp: 0,
+            selectionIdentity: { kind: "usb", serial, remoteIdentity },
+            radioRun: async () => "route HOST 1 0\npeer 1 50787D09193C CD6A48E3\n"
+        },
+        { onDisconnect: (error) => errors.push(error) }
+    );
+    session.setSamplingPlan({
+        graphItems: [{ name: "uwTick", address: 0x2000274c, size: 4 }],
+        graphIntervalMs: 5
+    });
+    session.setSamplingEnabled(true);
+    await session.start();
+    await clock.advance(7000);
+    assert.deepStrictEqual(connects, [8_000_000, 4_000_000, 2_000_000, 2_000_000]);
+    assert.strictEqual(session.stats().xrdapRadioRecoveries, 1);
+    assert.strictEqual(session.samplingEnabled, true);
+    assert.deepStrictEqual(errors, []);
+    await session.stop();
+}
+
 async function testSubStartFallsBackToSafeClock() {
     const clock = new FakeClock();
     let attempts = 0;
@@ -1419,6 +1553,11 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
     );
     await scenario("XRDAP stops after one recovery attempt without data", testReadFailureRecoveryIsBounded);
     await scenario("XRDAP does not reconnect if stopped during the recovery read", testStopCancelsReadRecovery);
+    await scenario("XRDAP steps down SWD clock on persistent 0x1F read failures", testReadError0x1fStepsDownClock);
+    await scenario(
+        "XRDAP wireless route enters radio backoff recovery after 0x1F clock fallback",
+        testWirelessReadError0x1fEntersRadioRecovery
+    );
     await scenario(
         "XR-DAP subscription generation and acknowledged stop drain",
         testWorkerSubscriptionGenerationAndDrain

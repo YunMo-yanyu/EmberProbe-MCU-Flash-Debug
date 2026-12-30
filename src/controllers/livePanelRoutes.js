@@ -17,6 +17,18 @@ async function ready({ host, entry, post, watchKey }) {
     host.chartBackground().ready(entry);
     post(host._sampling.unlimitedState());
     post(host._sampling.pointerState());
+    // A restored chart can open before the sidebar starts USB discovery.
+    const inventory = host._connectedProbes?.inventory?.();
+    if (inventory?.scan && !inventory.latest?.inventory) {
+        void inventory
+            .scan()
+            .then(() => {
+                host._sampling.syncFrequency?.();
+                if (!entry.disposed) post(host._sampling.samplingSpeedState());
+            })
+            .catch((error) => console.warn("Chart probe discovery failed", error.message));
+    }
+    host._sampling.syncFrequency?.();
     post(host._sampling.samplingSpeedState());
     post({ type: "chartHistoryReady", historyRevision: entry.historyRevision || 0 });
     post({ type: "curveVisibility", hidden: host._curveVisibility(watchKey) });
@@ -189,7 +201,7 @@ const LIVE_PANEL_ROUTES = {
     saveWatch: ({ host, watchKey }, message) => host._saveWatchList(watchKey, message.items || []),
     start: async ({ host, watchKey }, message) => {
         await host._saveWatchList(watchKey, message.items || []);
-        if (message.frequencyHz !== undefined) await host._sampling.saveFrequency(message.frequencyHz);
+        if (message.frequencyHz !== undefined) host._sampling.applyChartFrequency(message.frequencyHz);
         await host._sampling.start(message.items || [], host._sampling.intervalMs, "graph");
     },
     stop: ({ host }) => {
@@ -197,7 +209,7 @@ const LIVE_PANEL_ROUTES = {
         else host._sampling.stop({ variablesOnly: true });
     },
     setInterval: ({ host }, message) => host._sampling.setIntervalMs(message.intervalMs),
-    setFrequency: ({ host }, message) => host._sampling.saveFrequency(message.frequencyHz),
+    setFrequency: ({ host }, message) => host._sampling.applyChartFrequency(message.frequencyHz, true),
     setUnlimitedSampling: async ({ host, post }, message) => {
         try {
             await host._sampling.setUnlimited(message.enabled);
@@ -237,6 +249,11 @@ function createLivePanelHandler(host, entry, vscode) {
             const route = routeFor(LIVE_PANEL_ROUTES, message);
             if (route) await route(page, message);
         } catch (error) {
+            if (message.type === "start" || message.type === "setFrequency") host._sampling?.postFrequency?.();
+            if (message.type === "start") {
+                page.post({ type: "liveStatus", running: !!host._sampling?.intent, error: true, ...toUiError(error) });
+                return;
+            }
             if (CHART_HISTORY_REQUESTS.has(message.type)) {
                 if (host._chartHistory?.failed || host._historyFeed.recovery) return;
                 page.post({

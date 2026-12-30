@@ -534,6 +534,7 @@ class ConnectedProbes {
         const message = JSON.stringify({ type: "connectedProbes", ...view });
         this._revision = (this._revision || 0) + 1;
         this.aliasInventory = { inventory, generation };
+        this.host._sampling?.syncFrequency?.();
         this._latestSnapshot = { actions, generation };
         // Rebuilding the list would close a dropdown the user has open; only post changes.
         if (message !== this.lastMessage) {

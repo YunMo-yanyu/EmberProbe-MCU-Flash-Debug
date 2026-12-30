@@ -1,5 +1,5 @@
 "use strict";
-const { frontendConfiguration, savePreference, checkPreference } = require("./frontendSettings");
+const { frontendConfiguration, savePreference, checkPreference, explicit } = require("./frontendSettings");
 const { isSupportedDebugSession } = require("./debugConfiguration");
 const { withWriteAccessStatus } = require("../writeAccess");
 const {
@@ -102,7 +102,9 @@ class LiveWatchController {
         this.host = host;
         this._vscode = vscode;
         this._ManagedOpenOcdSession = ManagedOpenOcdSession;
-        this.frequencyHz = frequencyHz;
+        this._preferredHz = frequencyHz;
+        this.frequencyHz = normalizeFrequencyHz(frequencyHz);
+        this._frequencyLimit = MAX_FREQUENCY_HZ;
         this.intervalMs = intervalMsFromHz(frequencyHz);
         this._unlimitedRequested = unlimited === true;
         this.pointerExpandedOnly = pointerExpandedOnly !== false;
@@ -704,6 +706,7 @@ class LiveWatchController {
         };
     }
     broadcastSamplingSpeedState() {
+        this.syncFrequency();
         const state = this.samplingSpeedState();
         for (const entry of this.host?._livePanels?.values?.() || []) {
             if (typeof entry?.post === "function") entry.post(state);
@@ -773,7 +776,8 @@ class LiveWatchController {
                     !router.canKeepSamplingSession(this.session, { host: this.host }, active) ||
                     !!router.shouldUpgradeSamplingSession(this.session, { host: this.host }, active);
                 if (needsRestart) change = this.refreshSamplingPlan();
-                else this.applySamplingPlan(this.session, active);
+                else if (!this.session.trySetUnlimited?.(this.unlimitedEnabled()))
+                    this.applySamplingPlan(this.session, active);
             }
         }
         const state = this.unlimitedState();
@@ -797,8 +801,40 @@ class LiveWatchController {
         this.intervalMs = value;
         if (this.session && !this.closing) this.session.setIntervalMs(value);
         this.host.debugLaunch.managedServer?.setIntervalMs?.(value);
-        this.host._postLive({ type: "liveFrequency", frequencyHz: this.frequencyHz, intervalMs: value });
+        this.postFrequency();
         return value;
+    }
+    // Discovery may raise or lower the ceiling after the workspace preference was read.
+    syncFrequency(preferredHz = undefined) {
+        const limits = this._samplingLimits();
+        if (preferredHz === undefined && limits.maxFrequencyHz === this._frequencyLimit) return;
+        this._frequencyLimit = limits.maxFrequencyHz;
+        if (preferredHz !== undefined) this._preferredHz = preferredHz;
+        const hz = normalizeFrequencyHz(
+            this._preferredHz,
+            DEFAULT_FREQUENCY_HZ,
+            limits.maxFrequencyHz,
+            limits.minFrequencyHz
+        );
+        if (hz !== this.frequencyHz) this.setIntervalMs(1000 / hz, hz);
+    }
+    postFrequency() {
+        this.host._postLive({ type: "liveFrequency", frequencyHz: this.frequencyHz, intervalMs: this.intervalMs });
+    }
+    applyChartFrequency(hz, remember = false) {
+        const limits = this._samplingLimits();
+        assertSamplingFrequency(hz, limits);
+        if (remember || hz !== this.frequencyHz) this._preferredHz = hz;
+        this.setIntervalMs(1000 / hz, hz);
+        if (
+            remember &&
+            explicit(this._vscode.workspace.getConfiguration("emberprobe"), "sampleFrequencyHz") === undefined
+        ) {
+            // Chart controls are runtime actions. Only the configuration API requires durable success.
+            void savePreference(this._vscode, "sampleFrequencyHz", hz).catch((error) => {
+                this.host._postLive({ type: "liveError", ...toUiError(error) });
+            });
+        }
     }
     async saveFrequency(frequencyHz) {
         const limits = this._samplingLimits();
@@ -811,7 +847,8 @@ class LiveWatchController {
         );
         checkPreference(this._vscode, "sampleFrequencyHz", value);
         this.setIntervalMs(intervalMsFromHz(value, limits.maxFrequencyHz, limits.minFrequencyHz), value);
-        if (value <= MAX_FREQUENCY_HZ) await savePreference(this._vscode, "sampleFrequencyHz", value);
+        this._preferredHz = value;
+        await savePreference(this._vscode, "sampleFrequencyHz", value);
         return value;
     }
     _postWebviewBatch(entry, scalarSamples, compositeSamples, t) {
@@ -1190,7 +1227,15 @@ class LiveWatchController {
             this.agentChart = { watchKey: CACHE_KEYS.watchList, latestSamples: new Map(), archiveOnly: true };
             this.invalidateConsumerTypes();
         }
-        this._startPromise = this._start(intervalMs, interactive, generation, consumer === "rtt")
+        const useCurrent = intervalMs === this.intervalMs;
+        const previousIntervalMs = this.intervalMs;
+        this.syncFrequency();
+        this._startPromise = this._start(
+            useCurrent && this.intervalMs !== previousIntervalMs ? undefined : intervalMs,
+            interactive,
+            generation,
+            consumer === "rtt"
+        )
             .catch((error) => {
                 const clearOnFailure = sessionPolicyFor(this.session).clearIntentOnStartFailure === true;
                 if (generation === this._startGeneration && this.intent && (!this.session || clearOnFailure)) {
@@ -1204,6 +1249,13 @@ class LiveWatchController {
                 }
                 if (generation === this._startGeneration) {
                     this.lastStartError = serializeError(error);
+                    if (interactive && error.code === "XRDAP_TARGET_REQUIRED") {
+                        const action = this.host._t("radio.selectTarget");
+                        void this._vscode.window.showWarningMessage(error.message, action).then((choice) => {
+                            if (choice === action)
+                                return this._vscode.commands.executeCommand("mcu-vscode.xrdapTarget");
+                        });
+                    }
                     this.host._postConsumerStatuses(toUiError(error), true);
                 }
                 throw error;

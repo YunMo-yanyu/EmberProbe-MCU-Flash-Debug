@@ -39,21 +39,29 @@ function wait(session, ms) {
     });
 }
 
-// Only recover a hardware subscription. Never replay the failed command or a pending write.
-async function recoverRadio(session, error, subscription) {
+function isWirelessSession(session) {
     const { serial, remoteIdentity, kind } = session.options.selectionIdentity || {};
     const uid = session._radioUid;
+    return Boolean(
+        kind === "usb" &&
+            SERIAL.test(serial) &&
+            session.spec === "usb:" + serial &&
+            /^HOST\/[0-7]\/[A-F0-9]{12}\/[A-F0-9]{8}$/.test(remoteIdentity) &&
+            /^[A-F0-9]{24}$/.test(uid) &&
+            !/^(0+|F+)$/.test(uid)
+    );
+}
+
+// Only recover a hardware subscription. Never replay the failed command or a pending write.
+async function recoverRadio(session, error, subscription, { fromReadFailure = false } = {}) {
+    const { serial, remoteIdentity } = session.options.selectionIdentity || {};
+    const uid = session._radioUid;
+    const radioDisconnect = error?.code === "XRDAP_STATUS" && error.command === 0x85 && error.status === 0xff;
+    const readFailure = fromReadFailure && error?.code === "XRDAP_SAMPLE_READ_FAILED";
     if (
-        error?.code !== "XRDAP_STATUS" ||
-        error.command !== 0x85 ||
-        error.status !== 0xff ||
-        kind !== "usb" ||
-        !SERIAL.test(serial) ||
-        session.spec !== "usb:" + serial ||
-        !/^HOST\/[0-7]\/[A-F0-9]{12}\/[A-F0-9]{8}$/.test(remoteIdentity) ||
-        !/^[A-F0-9]{24}$/.test(uid) ||
-        /^(0+|F+)$/.test(uid) ||
-        session.recoveringReads ||
+        (!radioDisconnect && !readFailure) ||
+        !isWirelessSession(session) ||
+        (!fromReadFailure && session.recoveringReads) ||
         session.stopped
     )
         throw error;
@@ -132,9 +140,12 @@ async function recoverRadio(session, error, subscription) {
             }
             if (session.stopped) return;
             if (!session.samplingEnabled || !session._compiled) return;
+            const priorReadRecovery = session._readRecovery;
+            if (fromReadFailure) session._readRecovery = null;
             try {
                 await session._startSamplingLocked();
             } catch (err) {
+                if (fromReadFailure) session._readRecovery = priorReadRecovery;
                 if (
                     !session._subscription &&
                     err.code === "XRDAP_STATUS" &&
@@ -167,4 +178,4 @@ async function recoverRadio(session, error, subscription) {
         session._reconnecting = false;
     }
 }
-module.exports = { recoverRadio };
+module.exports = { isWirelessSession, recoverRadio };

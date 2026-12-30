@@ -1,6 +1,7 @@
 "use strict";
 const { parentPort, workerData, isMainThread } = require("worker_threads");
 const { SYSTEM_CLOCK } = require("./samplingClock");
+const { packFrames } = require("./sampling/framePacket");
 const { createWorkerSession } = require("./backends/workerRegistry");
 const { backendError } = require("./backends/contract");
 const { serializeError } = require("./services/errorEnvelope");
@@ -205,6 +206,19 @@ function frameWindow(timers, flush) {
     };
 }
 
+function packBatches(batches) {
+    const transfer = [];
+
+    for (const batch of batches) {
+        const packet = packFrames(batch.frames);
+        if (!packet) continue;
+        delete batch.frames;
+        batch.packet = packet;
+        transfer.push(packet.data.buffer, packet.times.buffer);
+    }
+    return transfer;
+}
+
 function takeFlushBatch(queued, queuedBytes, gap) {
     const batch = [];
     if (gap) batch.push(gap);
@@ -398,6 +412,7 @@ function run(
         ]);
     }
     function updateHostHold() {
+        if (session.continuousStreaming) return;
         session.setHostHold?.(
             session.unlimitedActive &&
                 queued.length > 0 &&
@@ -413,7 +428,8 @@ function run(
         queuedBytes = flushed.queuedBytes;
         gap = null;
         waiting = true;
-        port.postMessage({ event: "samples", batch: flushed.batch, state: state() });
+        const transfer = session.continuousStreaming ? packBatches(flushed.batch) : [];
+        port.postMessage({ event: "samples", batch: flushed.batch, state: state() }, transfer);
     }
     function clearBacklog() {
         windowed.cancel();

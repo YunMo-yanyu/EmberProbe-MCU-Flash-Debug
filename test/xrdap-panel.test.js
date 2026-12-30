@@ -262,3 +262,19 @@ main().catch((err) => {
     console.error(err);
     process.exitCode = 1;
 });
+
+scenario("Sidebar exposes local target selection and pairing without the command palette", () => {
+    const view = require("./helpers/render-webview").render(
+        require("../src/modernView").getModernWebviewContent({}, "zh")
+    );
+    try {
+        view.send({ type: "radioTarget", label: "193C → LOCAL" });
+        assert.match(view.document.getElementById("radioPin").textContent, /193C → LOCAL/);
+        for (const cmd of ["mcu-vscode.xrdapTarget", "mcu-vscode.xrdapPeers"]) {
+            view.document.querySelector('[data-command="' + cmd + '"]').click();
+            assert.ok(view.messages.some((m) => m.type === "executeCommand" && m.cmd === cmd));
+        }
+    } finally {
+        view.close();
+    }
+});
